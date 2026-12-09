@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Graph from 'graphology';
+import { gzipSync, strToU8, zipSync } from 'fflate';
+import { deriveDisplayGraph } from '../src/display.js';
 import {
-  parseFasta, parseVcf, parseDistanceMatrix, parseMetadata, packDNA, distancePacked,
-  buildDistanceMatrix, graphFromDistanceMatrix, computeMSN, computeMSNFromDistanceMatrix, clusterByThreshold,
-  buildCompleteLinkage, cutCompleteLinkage, clusterByCompleteLinkage,
-  collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3,
+  parseFasta, parseVcf, parseDataset, parseDistanceMatrix, parseMetadata, findMetadataIdColumns, packDNA, distancePacked,
+  buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, clusterByThreshold,
+  collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3, computeMedianJoiningNetwork,
 } from '../src/network.js';
 
 test('FASTA normalizes lowercase and ambiguity; validates alignment and IDs', () => {
@@ -45,43 +46,67 @@ test('VCF compares unordered GT calls and treats partial calls as missing', () =
   assert.throws(() => parseVcf(input.replace('0|1\t1/0', '0|1')), /column count/);
 });
 
+test('VCF MSN construction does not eagerly compute Median Joining', () => {
+  const input = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\td\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t0/1\t1/1\t0/0\n1\t2\t.\tA\tG\t.\tPASS\t.\tGT\t0/0\t0/0\t1/1\t0/1';
+  const result = buildNetwork(parseVcf(input));
+  assert.ok(result.graph);
+  assert.equal(result.medianGraph, null);
+});
+
+test('parseDataset accepts gzip files and ZIP archives with exactly one VCF', () => {
+  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1';
+  const expected = parseVcf(vcf);
+  assert.deepEqual(parseDataset(gzipSync(strToU8(vcf)), 'vcf.gz'), expected);
+  assert.deepEqual(parseDataset(zipSync({ 'nested/data.vcf': strToU8(vcf) }), 'vcf.zip'), expected);
+  assert.deepEqual(parseDataset(zipSync({ 'nested/data.vcf': strToU8(vcf) }), 'zip'), expected);
+  assert.throws(() => parseDataset(zipSync({ 'a.vcf': strToU8(vcf), 'b.vcf': strToU8(vcf) }), 'vcf.zip'), /exactly one/);
+});
+
+test('nested alignment datasets share metadata without merging their networks', () => {
+  const first = parseFasta('>ref-a\nACGT\n>sample-a\nACGA\n>sample-b\nACGG');
+  const second = parseFasta('>ref-b\nTTTT\n>sample-a\nTTTA\n>sample-c\nTTTG');
+  const result = buildNetwork({
+    datasets: [
+      { ...first, metadata: [{ id: 'ref-a', type: 'reference' }, { id: 'sample-a', group: 'control' }, { id: 'sample-b', group: 'case' }] },
+      { ...second, metadata: [{ id: 'ref-b', type: 'reference' }, { id: 'sample-a', group: 'control' }, { id: 'sample-c', group: 'case' }] },
+    ],
+  });
+
+  assert.equal(result.stats.samples, 6);
+  assert.equal(result.stats.components, 2);
+  assert.deepEqual(result.metadata.map((row) => row.id), [
+    '1::ref-a', '1::sample-a', '1::sample-b',
+    '2::ref-b', '2::sample-a', '2::sample-c',
+  ]);
+  assert.equal(result.metadata[1].group, 'control');
+  assert.equal(result.metadata[4].group, 'control');
+});
+
+test('parseDataset accepts gzip files and ZIP archives with exactly one FASTA', () => {
+  const fasta = '>a description\nACGT\n>b\nACGA';
+  const expected = parseFasta(fasta);
+  assert.deepEqual(parseDataset(gzipSync(strToU8(fasta)), 'fasta.gz'), expected);
+  assert.deepEqual(parseDataset(zipSync({ 'nested/data.fasta': strToU8(fasta) }), 'fasta.zip'), expected);
+  assert.deepEqual(parseDataset(zipSync({ 'nested/data.fasta': strToU8(fasta) }), 'zip'), expected);
+  assert.throws(() => parseDataset(zipSync({ 'a.fasta': strToU8(fasta), 'b.fasta': strToU8(fasta) }), 'zip'), /exactly one/);
+});
+
+test('parseDataset recurses through nested compressed archives', () => {
+  const fasta = '>a\nACGT\n>b\nACGA';
+  assert.deepEqual(parseDataset(zipSync({ 'alignments/data.fasta.gz': gzipSync(strToU8(fasta)) }), 'zip'), parseFasta(fasta));
+});
+
 test('distance matrices infer similarity or dissimilarity from their diagonal', () => {
   assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.3], [0.3, 0]] }).matrix], [0, 0.3, 0.3, 0]);
-  for (const matrix of [[[0, -1], [-1, 0]], [[0, 0.2], [0.3, 0]], [[0, 2], [2, 0]], [[0, '0.3'], ['0.3', 0]], [[0, null], [null, 0]], [[0], [0]]]) {
+  const integer = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 2], [2, 0]] });
+  assert.deepEqual([...integer.matrix], [0, 1, 1, 0]);
+  assert.deepEqual([...integer.mutationMatrix], [0, 2, 2, 0]);
+  for (const matrix of [[[0, -1], [-1, 0]], [[0, '0.3'], ['0.3', 0]], [[0, null], [null, 0]], [[0], [0]]]) {
     assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix }));
   }
+  assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.2], ['ignored', 0]] }).matrix], [0, 0.2, 0.2, 0]);
   assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 0.7], [0.7, 1]] }).matrix], [0, 0.30000000000000004, 0.30000000000000004, 0]);
   assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.7], [0.7, 1]] }), /diagonal/);
-});
-
-test('Prim minimizes dissimilarity and single-linkage thresholding uses the inverse cutoff', () => {
-  const data = parseDistanceMatrix({ ids: ['a', 'b', 'c'], matrix: [[0, 0.1, 0.9], [0.1, 0, 0.2], [0.9, 0.2, 0]] });
-  const complete = graphFromDistanceMatrix(data.samples, data.matrix);
-  const { mst } = computeMSN(complete);
-  assert.equal(mst.type, 'undirected');
-  assert.equal(mst.size, 2);
-  assert.ok(mst.hasEdge('a', 'b')); assert.ok(mst.hasEdge('b', 'c')); assert.ok(!mst.hasEdge('a', 'c'));
-  const clusters = clusterByThreshold(mst, 0.9);
-  assert.equal(clusters.get('a'), clusters.get('b'));
-  assert.notEqual(clusters.get('a'), clusters.get('c'));
-  assert.equal(new Set(clusterByThreshold(mst, 1).values()).size, 3);
-  assert.equal(new Set(clusterByThreshold(mst, 0).values()).size, 1);
-  assert.throws(() => clusterByThreshold(mst, NaN));
-});
-
-test('ties yield stable endpoint choices; disconnected graphs are rejected', () => {
-  const make = ids => {
-    const matrix = new Float64Array(ids.length ** 2).fill(0.5);
-    ids.forEach((_, i) => { matrix[i * ids.length + i] = 0; });
-    const { mst } = computeMSN(graphFromDistanceMatrix(ids.map(id => ({ id })), matrix));
-    return mst.edges().map(key => mst.extremities(key).sort().join('-')).sort();
-  };
-  assert.deepEqual(make(['a', 'b', 'c']), make(['c', 'b', 'a']));
-  const tied = graphFromDistanceMatrix(['a', 'b', 'c'].map(id => ({ id })), Float64Array.from([0, 0.5, 0.5, 0.5, 0, 0.5, 0.5, 0.5, 0]));
-  assert.equal(computeMSN(tied).mst.size, 2);
-  assert.equal(computeMSN(tied, { includeTies: true }).mst.size, 3);
-  const disconnected = new Graph({ type: 'undirected' }); disconnected.addNode('a'); disconnected.addNode('b');
-  assert.throws(() => computeMSN(disconnected), /disconnected/);
 });
 
 test('dense-matrix Prim constructs an MSN with the expected minimum total weight', () => {
@@ -98,18 +123,32 @@ test('dense-matrix Prim constructs an MSN with the expected minimum total weight
   assert.ok(Math.abs(mst.edges().reduce((sum, key) => sum + mst.getEdgeAttribute(key, 'weight'), 0) - 0.6) < 1e-12);
 });
 
-test('complete-linkage clustering uses the farthest cross-cluster distance', () => {
-  const ids = ['a', 'b', 'c'];
-  const matrix = Float64Array.from([0, 0.1, 0.1, 0.1, 0, 0.2, 0.1, 0.2, 0]);
-  const clusters = clusterByCompleteLinkage(ids, matrix, 0.85);
-  assert.equal(clusters.get('a'), clusters.get('b'));
-  assert.notEqual(clusters.get('a'), clusters.get('c'));
-  assert.equal(new Set(clusterByCompleteLinkage(ids, matrix, 0.8).values()).size, 1);
-  const hierarchy = buildCompleteLinkage(ids, matrix, 0.15);
-  assert.deepEqual(cutCompleteLinkage(hierarchy, 0.85), clusters);
-  assert.equal(new Set(cutCompleteLinkage(hierarchy, 0.9).values()).size, 2);
-  assert.throws(() => cutCompleteLinkage(hierarchy, 0.8), /does not cover/);
-  assert.throws(() => clusterByCompleteLinkage(ids, matrix, NaN), /threshold/);
+test('network edges retain mutation counts and distance graphs retain eligible edges', () => {
+  const dataset = parseFasta('>a\nAAAA\n>b\nAAAT\n>c\nTTTT');
+  const result = buildNetwork(dataset);
+  const edge = result.graph.edges().map((key) => result.graph.getEdgeAttributes(key)).find((attrs) => attrs.mutationCount === 1);
+  assert.equal(edge.mutationCount, 1);
+  const generic = graphFromDistanceMatrix(result.graph.nodes().map((id) => result.graph.getNodeAttributes(id)), result.distanceMatrix, { maxWeight: 0.3, mutationMatrix: result.mutationMatrix });
+  assert.equal(generic.order, 3);
+  assert.equal(generic.size, 1);
+  assert.equal(generic.getEdgeAttribute(generic.edges()[0], 'mutationCount'), 1);
+});
+
+test('median joining adds deterministic synthetic haplotype nodes', () => {
+  const dataset = parseFasta('>a\nAAA\n>b\nTTA\n>c\nTAT');
+  const result = buildNetwork(dataset);
+  assert.equal(result.medianGraph, null);
+  const medianGraph = computeMedianJoiningNetwork(result.graph.nodes().map((id) => result.graph.getNodeAttributes(id)), result.distanceMatrix);
+  assert.ok(medianGraph);
+  const medians = medianGraph.nodes().filter((id) => medianGraph.getNodeAttribute(id, 'synthetic'));
+  assert.equal(medians.length, 1);
+  const median = medianGraph.getNodeAttributes(medians[0]);
+  assert.equal(median.profile.join(''), 'TAA');
+  assert.deepEqual(median.sampleIds, []);
+  assert.equal(median.frequency, 0);
+  assert.deepEqual(median.provenance.generatedFrom.sort(), ['a', 'b', 'c']);
+  assert.ok(medianGraph.size > result.graph.size);
+  assert.equal(medianGraph.size, 3);
 });
 
 test('genotype nodes preserve member IDs and metadata; matrix nodes stay distinct', () => {
@@ -121,7 +160,6 @@ test('genotype nodes preserve member IDs and metadata; matrix nodes stay distinc
   assert.deepEqual(result.stats.unmatchedMetadata, ['unknown']);
   const matrix = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0], [0, 0]] });
   assert.equal(buildNetwork(matrix).graph.order, 2);
-  assert.throws(() => buildNetwork(dataset, { maxSamples: 2 }), /limit/);
 });
 
 test('group selection rebuilds the genotype network from only the selected samples', () => {
@@ -164,19 +202,46 @@ test('cluster aggregation has sample-weighted missing rates and metadata summari
   assert.equal(graphologyToD3(graph).links[0].source, 'a');
 });
 
-test('metadata CSV supports quoting, numeric conversion, and missing values; reserved graph IDs fail clearly', () => {
-  const rows = parseMetadata('sample_id,population,age\n__proto__,"North, coastal",2\nb,South,');
+test('display clusters expand independently and preserve singleton IDs', () => {
+  const graph = new Graph({ type: 'undirected' });
+  graph.addNode('a', { sampleIds: ['a', 'b'], records: [{ id: 'a' }, { id: 'b' }], frequency: 2 });
+  graph.addNode('c', { sampleIds: ['c'], records: [{ id: 'c' }], frequency: 1 });
+  graph.addNode('d', { sampleIds: ['d', 'e'], records: [{ id: 'd' }, { id: 'e' }], frequency: 2 });
+  graph.addUndirectedEdge('a', 'c', { weight: 0.2 });
+  graph.addUndirectedEdge('c', 'd', { weight: 0.3 });
+
+  const display = deriveDisplayGraph({ graph, hidden: new Set(), distanceCutoff: 0, globalExpanded: false, overrides: new Map([['C1', true], ['C3', false]]) });
+  assert.deepEqual(display.rendered.nodes.map(({ id }) => id).sort(), ['C3', 'a', 'b', 'c']);
+  assert.equal(display.rendered.nodes.find(({ id }) => id === 'a').clusterId, 'C1');
+
+  const onlySecondClusterExpanded = deriveDisplayGraph({ graph, hidden: new Set(), distanceCutoff: 0, globalExpanded: false, overrides: new Map([['C3', true]]) });
+  assert.deepEqual(onlySecondClusterExpanded.rendered.nodes.map(({ id }) => id).sort(), ['C1', 'c', 'd', 'e']);
+
+  const preservedExpansion = new Map([['C1', true]]);
+  deriveDisplayGraph({ graph, hidden: new Set(), distanceCutoff: 0, globalExpanded: false, overrides: preservedExpansion });
+  deriveDisplayGraph({ graph, hidden: new Set(), distanceCutoff: 0.3, globalExpanded: false, overrides: preservedExpansion });
+  assert.equal(preservedExpansion.get('C1'), true);
+
+  const hidden = deriveDisplayGraph({ graph, hidden: new Set(['b']), distanceCutoff: 0, globalExpanded: true, overrides: new Map() });
+  assert.deepEqual(hidden.rendered.nodes.map(({ id }) => id).sort(), ['a', 'c', 'd', 'e']);
+});
+
+test('metadata CSV supports quoting, numeric conversion, and missing values', () => {
+  const rows = parseMetadata('sample_id,population,age\n__proto__,"North, coastal",2\nb,South,', { sampleIds: ['__proto__', 'b'] });
   assert.equal(rows[0].population, 'North, coastal'); assert.equal(rows[0].age, 2);
+  assert.equal(parseMetadata('id,label\na,"<img src=x onerror=alert(1)>"', { idColumn: 'id', sampleIds: ['a'] })[0].label, '<img src=x onerror=alert(1)>');
+  const idColumns = 'sample_id,accession,population\na,a2,North';
+  assert.deepEqual(findMetadataIdColumns(idColumns, ['a', 'a2']), ['sample_id', 'accession']);
+  assert.equal(parseMetadata(idColumns, { sampleIds: ['a', 'a2'] })[0].id, 'a');
+  assert.deepEqual(parseMetadata(idColumns, { sampleIds: ['a', 'a2'], idColumn: 'accession' })[0], { id: 'a2', sample_id: 'a', population: 'North' });
   assert.equal(summarizeMetadata(rows).age.missing, 1);
-  assert.throws(() => parseMetadata('sample,value\na,1'), /sample ID column/);
-  assert.throws(() => parseMetadata('id,sample_id,value\na,a,1'), /ambiguous/);
-  assert.throws(() => parseMetadata('id,x\na,1\na,2'), /unique/);
-  assert.throws(() => buildNetwork(parseFasta('>a\nAC\n>b\nAT'), { metadata: [{ id: 'outside' }] }), /At least one metadata ID/);
-  const dates = parseMetadata('id,collected\na,2024-01-03\nb,2024-02-10');
+  assert.throws(() => parseMetadata('sample,value\na,1'), /matching loaded sample IDs/);
+  assert.equal(parseMetadata('id,sample_id,value\na,a,1', { sampleIds: ['a'] })[0].id, 'a');
+  assert.throws(() => parseMetadata('id,x\na,1\na,2', { sampleIds: ['a'] }), /unique/);
+  assert.throws(() => buildNetwork(parseFasta('>a\nAC\n>b\nAT'), { metadata: [{ id: 'outside' }] }), /matching loaded sample IDs/);
+  const dates = parseMetadata('id,collected\na,2024-01-03\nb,2024-02-10', { idColumn: 'id', sampleIds: ['a', 'b'] });
   assert.equal(typeof dates[0].collected, 'string');
   assert.deepEqual(summarizeMetadata(dates).collected, { type: 'date', count: 2, missing: 0, min: '2024-01-03T00:00:00.000Z', max: '2024-02-10T00:00:00.000Z' });
-  const dataset = parseFasta('>__proto__\nAC\n>constructor\nAT');
-  assert.throws(() => buildNetwork(dataset), /reserved/);
 });
 
 test('direct dataset inputs are validated even when identical profiles collapse to one node', () => {

@@ -19,6 +19,7 @@ for (let genotype = 0; genotype < 24; genotype++) {
 
 document.querySelector('#app').innerHTML = '<div id="widget"></div>';
 
-const widget = msnWidget('#widget', { name: 'Three populations / demonstration', samples, kind: 'alignment', metadata }, { threshold: 0.99 });
+const widget = msnWidget('#widget', { name: 'Three populations / demonstration', samples, kind: 'alignment', metadata }, { widthScale: 'similarity' });
+// const widget = msnWidget('#widget')
 // Handy for exploring the draft API from the browser console.
 window.networkWidget = widget;

@@ -2,11 +2,18 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(({ mode }) => ({
   base: './',
-  worker: { format: 'es' },
   build: mode === 'library' ? {
     outDir: 'dist-lib',
     copyPublicDir: false,
-    lib: { entry: 'src/index.js', formats: ['es'], fileName: 'msnwidget', cssFileName: 'msnwidget' },
-    rolldownOptions: { external: ['d3', 'graphology', '@gmod/vcf', 'jspdf', 'svg2pdf.js'] },
+    minify: 'terser',
+    lib: { 
+      entry: 'src/index.js', 
+      name:'msnwidget',
+      formats: ['es', 'iife', 'umd'], 
+      fileName: (format) => `msnwidget.${format}.min.js`, 
+    },
+    rolldownOptions: { 
+      external: ['d3', 'graphology', '@gmod/vcf', 'fflate', 'jspdf', 'svg2pdf.js'] 
+    }
   } : {},
 }));

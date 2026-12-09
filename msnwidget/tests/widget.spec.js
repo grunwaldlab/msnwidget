@@ -1,6 +1,46 @@
 import { test, expect } from '@playwright/test';
+import { gzipSync, strToU8, zipSync } from 'fflate';
 
 const readStats = page => page.evaluate(() => window.networkWidget.getState().stats);
+
+test('empty widgets reveal controls as data and metadata become available', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'empty-state-widget';
+    document.body.append(host);
+    window.emptyStateWidget = msnWidget(host);
+  });
+  const widget = page.locator('#empty-state-widget');
+  await expect(widget.locator('.msnw-empty')).toBeHidden();
+  await expect(widget.locator('.msnw-floating')).toBeHidden();
+  await expect(widget.locator('[data-tab="data"]')).toBeEnabled();
+  await expect(widget.locator('[data-tab="controls"]')).toBeDisabled();
+  await expect(widget.locator('[data-tab="labels"]')).toBeDisabled();
+  await expect(widget.locator('[data-tab="export"]')).toBeDisabled();
+  await expect(widget.locator('[data-panel="data"] label:visible')).toHaveCount(2);
+  await expect(widget.locator('[data-control="dataset"]')).toBeDisabled();
+  await expect(widget.locator('[data-control="dataset"]')).toHaveValue('');
+  await expect(widget.locator('[data-control="dataset"] option')).toHaveText('No dataset');
+
+  await page.evaluate(async () => {
+    await window.emptyStateWidget.load({ fasta: '>a\nACGT\n>b\nACGA' });
+  });
+  await expect(widget.locator('[data-tab="controls"]')).toBeEnabled();
+  await expect(widget.locator('[data-control="dataset"]')).toBeVisible();
+  await expect(widget.locator('[data-control="metadata-table"]')).toBeVisible();
+  await expect(widget.locator('[data-control="metadata"]')).toBeVisible();
+  await expect(widget.locator('[data-control="metadata-id-column"]').locator('..')).toBeHidden();
+  await expect(widget.locator('.msnw-floating')).toBeVisible();
+
+  await widget.locator('[data-control="metadata"]').setInputFiles({
+    name: 'metadata.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('sample_id,population\na,North\nb,South'),
+  });
+  await expect(widget.locator('[data-control="metadata-id-column"]').locator('..')).toBeVisible();
+  await expect(widget.locator('[data-control="metadata-id-column"]')).toBeEnabled();
+});
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
@@ -9,14 +49,19 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('.msnw-stats')).toHaveCount(0);
 });
 
-test('worker startup, view controls, selection, popup, hide, and restore', async ({ page }) => {
+test('synchronous startup, view controls, selection, popup, hide, and restore', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const initialStats = await readStats(page);
   expect(initialStats.samples).toBe(60);
   expect(initialStats.genotypes).toBe(24);
+  await expect(page.locator('[data-view="collapsed"]')).toHaveAttribute('aria-pressed', 'true');
+  const initialClusters = await page.evaluate(() => window.networkWidget.getState().clusters);
+  expect(initialClusters).toBeLessThan(24);
+  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(initialClusters);
+  await page.locator('[data-view="full"]').click();
   await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(24);
   await page.locator('[data-view="collapsed"]').click();
-  expect(await page.locator('.msnw-canvas g[role="button"]').count()).toBeLessThan(24);
+  expect(await page.locator('.msnw-canvas g[role="button"]').count()).toBe(initialClusters);
   await page.locator('[data-view="full"]').click();
   const node = page.locator('.msnw-canvas g[role="button"]').first();
   await node.focus(); await node.press('Space');
@@ -42,11 +87,21 @@ test('threshold recomputes clusters and metadata uploads are text-safe', async (
   await page.evaluate(() => window.networkWidget.setThreshold(0.9));
   await page.locator('[data-view="collapsed"]').click();
   await expect(page.locator('.msnw-canvas g[role="button"]')).not.toHaveCount(0);
-  await page.locator('[data-control="metadata"]').setInputFiles({ name: 'metadata.csv', mimeType: 'text/csv', buffer: Buffer.from('id,population,value\nS001,<img src=x onerror=alert(1)>,3') });
+  await page.locator('[data-control="metadata"]').setInputFiles({ name: 'metadata.csv', mimeType: 'text/csv', buffer: Buffer.from('sample_id,population,value\nS001,<img src=x onerror=alert(1)>,3') });
   const node = page.locator('.msnw-canvas g[role="button"]').first();
   await node.focus(); await node.press('Enter');
   await expect(page.locator('.msnw-popup')).toContainText('<img src=x onerror=alert(1)>');
   await expect(page.locator('.msnw-popup img')).toHaveCount(0);
+});
+
+test('VCF sample popups report the number of variant sites', async ({ page }) => {
+  const vcf = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/0\t0/1';
+  await page.evaluate(async value => {
+    await window.networkWidget.load({ vcf: value });
+    window.networkWidget.setView('full');
+  }, vcf);
+  await page.locator('.msnw-canvas g[role="button"]').first().press('Enter');
+  await expect(page.locator('.msnw-popup')).toContainText('Variant sites: 2');
 });
 
 test('settings hamburger and zoom slider are accessible and synchronized', async ({ page }) => {
@@ -91,11 +146,22 @@ test('settings hamburger and zoom slider are accessible and synchronized', async
   await page.locator('[data-control="auto"]').uncheck();
   await page.locator('[data-control="zoom"]').evaluate(element => { element.value = '0.5'; element.dispatchEvent(new Event('input', { bubbles: true })); });
   await expect(page.locator('[data-value="zoom"]')).toHaveText('0.50×');
-  await expect(page.locator('[data-control="threshold"]')).toHaveAttribute('min', '0.9');
+  await expect(page.locator('[data-control="distance-cutoff"]')).toHaveAttribute('min', '0');
+  expect(Number(await page.locator('[data-control="distance-cutoff"]').getAttribute('max'))).toBeGreaterThan(0);
+});
+
+test('switching toolbar tabs does not restart the settled force layout', async ({ page }) => {
+  await page.waitForTimeout(5500);
+  const readPositions = () => page.locator('.msnw-node').evaluateAll(nodes => nodes.map(node => node.getAttribute('transform')));
+  const before = await readPositions();
+  await page.locator('[data-tab="controls"]').click();
+  await page.locator('[data-tab="labels"]').click();
+  await page.waitForTimeout(120);
+  expect(await readPositions()).toEqual(before);
 });
 
 test('edge legend presents inverse similarity values with unchanged line styling', async ({ page }) => {
-  const legend = page.locator('.msnw-legends svg[aria-label="Edge similarity from 1, light and thin, to 0, dark and thick"]');
+  const legend = page.locator('.msnw-legends svg[aria-label="Edge dissimilarity from shortest, light, to longest, dark"]');
   await expect(legend).toHaveCount(1);
   const values = await legend.evaluate(svg => [...svg.querySelectorAll('text')].slice(-2).map(item => item.textContent));
   expect(values).toEqual(['1', '0']);
@@ -105,6 +171,83 @@ test('edge legend presents inverse similarity values with unchanged line styling
   expect(lines[0].width).toBe(1);
   expect(lines.at(-1).width).toBe(4);
   expect(lines[0].stroke).not.toBe(lines.at(-1).stroke);
+});
+
+test('edge labels display similarity values at line midpoints', async ({ page }) => {
+  const edges = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => Number(line.querySelector('title').textContent.replace('Similarity: ', ''))));
+  const labels = await page.locator('.msnw-edge-label').allTextContents();
+  expect(labels).toEqual(edges.map(similarity => similarity.toFixed(3)));
+  await expect(page.locator('.msnw-edge-label')).toHaveCount(edges.length);
+  const labelStyle = await page.locator('.msnw-edge-label').first().evaluate(element => ({
+    fontSize: getComputedStyle(element).fontSize,
+    pointerEvents: getComputedStyle(element).pointerEvents,
+    ariaHidden: element.getAttribute('aria-hidden'),
+  }));
+  expect(labelStyle).toEqual({ fontSize: '8px', pointerEvents: 'none', ariaHidden: 'true' });
+});
+
+test('automatic mutation differences render as edge hash marks', async ({ page }) => {
+  await page.locator('[data-network-tab="haplotype"]').click();
+  const edgeData = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => ({
+    count: Number(line.querySelector('title').textContent.replace('Differentiating mutations: ', '')),
+  })));
+  const hashCount = await page.locator('.msnw-edge-hashes line').count();
+  expect(hashCount).toBeLessThanOrEqual(edgeData.length * 10);
+  expect((await page.locator('.msnw-edge-label').allTextContents()).some((label) => Number(label) > 10)).toBe(true);
+});
+
+test('samples-per-node legend scales with zoom and remains vertically stacked', async ({ page }) => {
+  const sizeLegend = page.locator('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]');
+  await expect(sizeLegend).toHaveCount(1);
+  await page.locator('[data-tab="controls"]').click();
+  await page.locator('[data-control="auto"]').uncheck();
+  await page.locator('[data-control="zoom"]').evaluate(element => { element.value = '1'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+
+  const readSizeLegend = () => sizeLegend.evaluate(svg => {
+    const circles = [...svg.querySelectorAll('circle')];
+    const labels = [...svg.querySelectorAll('[data-frequency]')];
+    const title = svg.querySelector('text');
+    return {
+      width: Number(svg.getAttribute('width')),
+      height: Number(svg.getAttribute('height')),
+      radii: circles.map(circle => Number(circle.getAttribute('r'))),
+      centers: circles.map(circle => Number(circle.getAttribute('cx'))),
+      labels: labels.map(label => ({ text: label.textContent, x: Number(label.getAttribute('x')), size: label.getAttribute('font-size') })),
+      titleSize: title.getAttribute('font-size'),
+    };
+  });
+  const initial = await readSizeLegend();
+  const initialScale = await page.locator('.msnw-canvas').evaluate(element => element.__zoom.k);
+  await page.locator('[data-control="zoom"]').evaluate(element => {
+    element.value = '0.5';
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const zoomed = await readSizeLegend();
+  zoomed.radii.forEach((radius, index) => expect(radius).toBeCloseTo(initial.radii[index] * 0.5 / initialScale));
+  expect(zoomed.width).toBe(initial.width);
+  expect(zoomed.height).toBe(initial.height);
+  expect(zoomed.titleSize).toBe(initial.titleSize);
+  expect(zoomed.labels.map(label => label.text)).toEqual(initial.labels.map(label => label.text));
+  expect(zoomed.labels.map(label => label.size)).toEqual(initial.labels.map(label => label.size));
+  const gaps = legend => legend.centers.slice(1).map((center, index) => center - legend.centers[index] - legend.radii[index] - legend.radii[index + 1]);
+  const [initialGap, initialSecondGap] = gaps(initial);
+  const [zoomedGap, zoomedSecondGap] = gaps(zoomed);
+  expect(initialGap).toBeCloseTo(initialSecondGap);
+  expect(zoomedGap).toBeCloseTo(zoomedSecondGap);
+  expect(zoomedGap).toBeGreaterThan(initialGap);
+  expect(zoomed.centers[0] - zoomed.radii[0]).toBeGreaterThan(initial.centers[0] - initial.radii[0]);
+  expect(zoomed.centers.at(-1) + zoomed.radii.at(-1)).toBeLessThan(initial.centers.at(-1) + initial.radii.at(-1));
+  await page.locator('[data-control="zoom"]').evaluate(element => { element.value = '1.5'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+  const stackTransform = await page.locator('.msnw-legends').evaluate(element => getComputedStyle(element).transform);
+  const scale = Number(stackTransform.match(/^matrix\(([^,]+)/)?.[1] ?? 1);
+  expect(scale).toBeLessThan(1);
+  expect(scale).toBeGreaterThan(0);
+  const stacked = await page.evaluate(() => {
+    const size = document.querySelector('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]').getBoundingClientRect();
+    const edge = document.querySelector('.msnw-legends svg[aria-label="Edge similarity from 1, light and thin, to 0, dark and thick"]').getBoundingClientRect();
+    return edge.top >= size.bottom;
+  });
+  expect(stacked).toBe(true);
 });
 
 test('FASTA and distance matrix uploads; validation failure preserves prior graph', async ({ page }) => {
@@ -121,6 +264,33 @@ test('FASTA and distance matrix uploads; validation failure preserves prior grap
   await expect(page.locator('[data-control="metric"]')).toHaveCount(0);
 });
 
+test('uploads gzip VCF and ZIP archives containing one VCF', async ({ page }) => {
+  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1';
+  await page.locator('[data-control="input"]').setInputFiles({
+    name: 'cohort.vcf.gz', mimeType: 'application/gzip', buffer: Buffer.from(gzipSync(strToU8(vcf))),
+  });
+  await expect.poll(async () => (await readStats(page)).samples).toBe(2);
+  expect((await readStats(page)).kind).toBe('variants');
+  await page.locator('[data-control="input"]').setInputFiles({
+    name: 'cohort.zip', mimeType: 'application/zip', buffer: Buffer.from(zipSync({ 'cohort.vcf': strToU8(vcf) })),
+  });
+  await expect.poll(async () => (await readStats(page)).samples).toBe(2);
+  expect((await readStats(page)).genotypes).toBe(2);
+});
+
+test('uploads compressed FASTA archives', async ({ page }) => {
+  const fasta = '>a\nACGT\n>b\nACGA';
+  await page.locator('[data-control="input"]').setInputFiles({
+    name: 'cohort.fasta.gz', mimeType: 'application/gzip', buffer: Buffer.from(gzipSync(strToU8(fasta))),
+  });
+  await expect.poll(async () => (await readStats(page)).samples).toBe(2);
+  await page.locator('[data-control="input"]').setInputFiles({
+    name: 'cohort.zip', mimeType: 'application/zip', buffer: Buffer.from(zipSync({ 'cohort.fasta': strToU8(fasta) })),
+  });
+  await expect.poll(async () => (await readStats(page)).samples).toBe(2);
+  expect((await readStats(page)).kind).toBe('alignment');
+});
+
 test('SVG, PNG, and PDF exports download successfully', async ({ page }) => {
   test.setTimeout(60000);
   await page.locator('[data-tab="export"]').click();
@@ -133,6 +303,13 @@ test('SVG, PNG, and PDF exports download successfully', async ({ page }) => {
     expect(await file.failure()).toBeNull();
   }
   await expect(page.locator('.msnw-notice')).toBeEmpty();
+});
+
+test('collapsed singleton genotypes keep their genotype labels', async ({ page }) => {
+  await page.evaluate(() => window.networkWidget.setThreshold(1));
+  const labels = await page.locator('.msnw-node text').allTextContents();
+  expect(labels).toContain('S001');
+  expect(labels).not.toContain('C1');
 });
 
 test('group selection recomputes an MSN from group members and color scales use Viridis', async ({ page }) => {
@@ -161,6 +338,21 @@ test('group selection recomputes an MSN from group members and color scales use 
   const initialColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
   expect(initialColors.length).toBeGreaterThan(0);
   expect(initialColors.some(color => color !== '#287b78')).toBe(true);
+  await page.locator('[data-control="palette"]').selectOption('plasma');
+  const plasmaColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
+  expect(plasmaColors).not.toEqual(initialColors);
+  await page.locator('[data-control="palette"]').selectOption('custom');
+  await page.locator('[data-palette-stop="0"]').evaluate(input => { input.value = '#ff0000'; input.dispatchEvent(new Event('input', { bubbles: true })); });
+  const customColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
+  expect(customColors).not.toEqual(initialColors);
+  await page.locator('[data-action="palette-remove"]').click();
+  await expect(page.locator('[data-palette-stop]')).toHaveCount(3);
+  await page.locator('[data-action="palette-remove"]').click();
+  await expect(page.locator('[data-palette-stop]')).toHaveCount(2);
+  await expect(page.locator('[data-action="palette-remove"]')).toBeDisabled();
+  await page.locator('[data-action="palette-add"]').click();
+  await expect(page.locator('[data-palette-stop]')).toHaveCount(3);
+  await page.locator('[data-control="palette"]').selectOption('viridis');
   await page.locator('[data-control="font"]').selectOption('serif');
   await page.evaluate(() => window.networkWidget.setThreshold(0.9));
   const recolored = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
@@ -177,47 +369,29 @@ test('similarity matrix uploads infer their type from the diagonal', async ({ pa
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
   const weight = await page.evaluate(() => window.networkWidget.getGraph().getEdgeAttribute(window.networkWidget.getGraph().edges()[0], 'weight'));
   expect(weight).toBeCloseTo(0.2);
+  await page.evaluate(() => window.networkWidget.setMode('haplotype'));
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('haplotype');
+  await expect(page.locator('[data-control="median-epsilon"]')).toBeDisabled();
+  await page.evaluate(() => window.networkWidget.setMode('mlg'));
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('mlg');
 });
 
-test('tied-edge inclusion is optional and deterministic by default', async ({ page }) => {
+test('Prim construction is deterministic', async ({ page }) => {
   const edges = await page.evaluate(async () => {
     const { msnWidget } = await import('/src/index.js');
     const container = document.createElement('div'); document.body.append(container);
-    const widget = msnWidget(container, { fasta: '>a\nAAA\n>b\nCCC\n>c\nGGG' }, { includeTies: true });
-    await widget.ready;
-    const count = widget.getGraph().size; widget.destroy(); container.remove();
-    return count;
+    const data = { fasta: '>a\nAAAA\n>b\nCCAA\n>c\nCACA' };
+    const defaultPrim = msnWidget(container, data);
+    await defaultPrim.ready;
+    const defaultCount = defaultPrim.getGraph().size;
+    defaultPrim.destroy();
+    const tiedPrim = msnWidget(container, data, { includeTies: true });
+    await tiedPrim.ready;
+    const tiedCount = tiedPrim.getGraph().size;
+    tiedPrim.destroy(); container.remove();
+    return { defaultCount, tiedCount };
   });
-  expect(edges).toBe(3);
-});
-
-test('worker-unavailable and explicitly workerless viewers use the synchronous fallback', async ({ page }) => {
-  const result = await page.evaluate(async () => {
-    const OriginalWorker = window.Worker;
-    const { msnWidget } = await import('/src/index.js');
-    const firstContainer = document.createElement('div'); document.body.append(firstContainer);
-    window.Worker = undefined;
-    const automatic = msnWidget(firstContainer, { fasta: '>a\nAA\n>b\nAT' });
-    await automatic.ready;
-    const automaticCount = automatic.getGraph().order;
-    automatic.destroy(); firstContainer.remove();
-
-    const blockedContainer = document.createElement('div'); document.body.append(blockedContainer);
-    window.Worker = class { constructor() { throw new Error('Workers are blocked in this viewer.'); } };
-    const blocked = msnWidget(blockedContainer, { fasta: '>c\nGG\n>d\nGT' });
-    await blocked.ready;
-    const blockedCount = blocked.getGraph().order;
-    blocked.destroy(); blockedContainer.remove();
-
-    window.Worker = OriginalWorker;
-    const secondContainer = document.createElement('div'); document.body.append(secondContainer);
-    const forced = msnWidget(secondContainer, { fasta: '>x\nCC\n>y\nCT' }, { useWorker: false });
-    await forced.ready;
-    const forcedCount = forced.getGraph().order;
-    forced.destroy(); secondContainer.remove();
-    return { automaticCount, blockedCount, forcedCount };
-  });
-  expect(result).toEqual({ automaticCount: 2, blockedCount: 2, forcedCount: 2 });
+  expect(edges).toEqual({ defaultCount: 2, tiedCount: 2 });
 });
 
 test('mobile viewport and independent widget lifecycle', async ({ page }) => {
@@ -253,11 +427,11 @@ test('mobile viewport and independent widget lifecycle', async ({ page }) => {
   expect(result).toEqual({ count: 2, empty: true, original: 24 });
 });
 
-test('metadata stays with its dataset and superseded worker loads reject cleanly', async ({ page }) => {
+test('metadata stays with its dataset across sequential loads', async ({ page }) => {
   await page.evaluate(async () => {
     window.datasetWithMetadata = { fasta: '>a\nAAAA\n>b\nAAAT', metadata: [
-      { name: 'Population', data: 'id,population\na,North\nb,South' },
-      { name: 'Dates', data: 'id,year\na,2024\nb,2025' },
+      { name: 'Population', data: 'sample_id,population\na,North\nb,South' },
+      { name: 'Dates', data: 'sample_id,year\na,2024\nb,2025' },
     ] };
     await window.networkWidget.load(window.datasetWithMetadata);
   });
@@ -271,18 +445,64 @@ test('metadata stays with its dataset and superseded worker loads reject cleanly
   await page.locator('[data-tab="labels"]').click();
   await expect(page.locator('[data-control="group-by"]')).toContainText('year');
   await expect(page.locator('[data-control="group-by"]')).not.toContainText('population');
-  const cancelled = await page.evaluate(async () => {
-    const first = window.networkWidget.load({ fasta: '>old\nAA' }).catch(error => error.name);
-    await window.networkWidget.load({ fasta: '>new\nAT' });
-    return { name: await first, ids: window.networkWidget.getGraph().nodes() };
+});
+
+test('metadata ID-column dropdown chooses among configured candidates', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const container = document.createElement('div'); document.body.append(container);
+    window.idColumnWidget = msnWidget(container, { fasta: '>a\nAA\n>b\nAT' });
+    await window.idColumnWidget.ready;
   });
-  expect(cancelled).toEqual({ name: 'AbortError', ids: ['new'] });
+  const widget = page.locator('.msnw').nth(1);
+  await widget.locator('[data-control="metadata"]').setInputFiles({
+    name: 'metadata.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('sample_id,isolate,population,color_by\na,b,North,population\nb,a,South,population'),
+  });
+  const idColumn = widget.locator('[data-control="metadata-id-column"]');
+  await expect(idColumn).toBeEnabled();
+  await expect(idColumn.locator('option')).toHaveCount(2);
+  await expect(idColumn).toHaveValue('sample_id');
+  expect(await page.evaluate(() => window.idColumnWidget.getGraph().getNodeAttribute('a', 'records')[0].population)).toBe('North');
+  await widget.locator('[data-tab="labels"]').click();
+  const colorOptions = await widget.locator('[data-control="color"] option').allTextContents();
+  expect(colorOptions).toContain('population');
+  expect(colorOptions).not.toContain('color_by');
+  expect(colorOptions).not.toContain('isolate');
+  await widget.locator('[data-tab="data"]').click();
+  await idColumn.selectOption('isolate');
+  await expect.poll(() => page.evaluate(() => window.idColumnWidget.getGraph().getNodeAttribute('a', 'records')[0].population)).toBe('South');
+  await page.evaluate(() => window.idColumnWidget.destroy());
+});
+
+test('recalculating without hidden nodes restores the source MSN when unhidden', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const container = document.createElement('div'); document.body.append(container);
+    window.recalculatedWidget = msnWidget(container, { fasta: '>a\nAAAA\n>b\nAAAT\n>c\nTTTT' }, { threshold: 0.9 });
+    await window.recalculatedWidget.ready;
+  });
+  const widget = page.locator('.msnw').nth(1);
+  const cluster = widget.locator('.msnw-canvas g[role="button"]').first();
+  await cluster.focus();
+  await cluster.press('Space');
+  await expect(widget.locator('.msnw-hide')).toBeVisible();
+  await widget.locator('.msnw-hide').click();
+  await expect(widget.locator('[data-action="recalculate-hidden"]')).toBeEnabled();
+  await widget.locator('[data-action="recalculate-hidden"]').click();
+  await expect.poll(() => page.evaluate(() => window.recalculatedWidget.getState().stats.samples)).toBe(2);
+  await expect(widget.locator('[data-action="unhide"]')).toHaveText('Restore original network');
+  await widget.locator('[data-action="unhide"]').click();
+  await expect.poll(() => page.evaluate(() => window.recalculatedWidget.getState().stats.samples)).toBe(3);
+  expect(await page.evaluate(() => window.recalculatedWidget.getGraph().order)).toBe(3);
+  await page.evaluate(() => window.recalculatedWidget.destroy());
 });
 
 test('cluster boundaries drag all members and allow Shift-lasso from their interiors', async ({ page }) => {
   await page.evaluate(async () => {
     await window.networkWidget.load({ fasta: `>a\n${'A'.repeat(20)}\n>b\n${'A'.repeat(19)}T\n>c\n${'T'.repeat(20)}` });
     window.networkWidget.setThreshold(0.9);
+    window.networkWidget.setView('full');
   });
   await page.locator('[data-tab="controls"]').click();
   await page.locator('[data-control="auto"]').uncheck();
@@ -317,16 +537,18 @@ test('cluster boundaries drag all members and allow Shift-lasso from their inter
   await page.mouse.up(); await page.keyboard.up('Shift');
 });
 
-test('built library resolves its worker relative to its nested deployment path', async ({ page }) => {
-  const result = await page.evaluate(async () => {
-    const { msnWidget } = await import('/dist-lib/msnwidget.js');
-    const container = document.createElement('div'); document.body.append(container);
-    const widget = msnWidget(container, { fasta: '>a\nAC\n>b\nAT' });
-    await widget.ready;
-    const count = widget.getGraph().order; widget.destroy(); container.remove();
-    return count;
-  });
-  expect(result).toBe(2);
+test('self-contained synchronous bundle runs from a file URL', async ({ page }) => {
+  await page.goto(new URL('../offline-demo.html', import.meta.url).href);
+  await page.evaluate(() => window.offlineWidget.ready);
+  const state = await page.evaluate(() => window.offlineWidget.getState());
+  expect(state.stats.samples).toBe(4);
+  expect(state.stats.algorithm).toBe('prim');
+  await expect(page.locator('.msnw')).toBeVisible();
+  await page.locator('[data-tab="export"]').click();
+  const download = page.waitForEvent('download');
+  await page.locator('[data-control="export-format"]').selectOption('pdf');
+  await page.locator('[data-action="export"]').click();
+  expect((await download).suggestedFilename()).toBe('minimum-spanning-network.pdf');
 });
 
 test('slow earlier uploads cannot replace newer files', async ({ page }) => {
@@ -367,4 +589,17 @@ test('lasso selects enclosed nodes and graph snapshots do not mutate widget meta
     return window.networkWidget.getGraph().getNodeAttribute('S001', 'records')[0].population;
   });
   expect(population).toBe('Coastal');
+});
+
+test('network tabs switch representations and keep hidden recalculation MSN-only', async ({ page }) => {
+  await expect(page.locator('[data-network-tab="mlg"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-control="export-format"] option[value="json"]')).toHaveCount(0);
+  await page.locator('[data-network-tab="haplotype"]').click();
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkType)).toBe('haplotype');
+  await expect(page.locator('[data-action="recalculate-hidden"]')).toBeHidden();
+  await expect(page.locator('[data-control="median-epsilon"]')).toBeVisible();
+  await expect(page.locator('[data-control="distance-cutoff"]')).toBeVisible();
+  await page.locator('[data-network-tab="mlg"]').click();
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkType)).toBe('mlg');
+  await expect(page.locator('[data-action="recalculate-hidden"]')).toBeVisible();
 });

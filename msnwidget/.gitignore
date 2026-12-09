@@ -23,5 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 dist-lib/
+dist-offline/
 test-results/
 playwright-report/
