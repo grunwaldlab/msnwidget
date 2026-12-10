@@ -160,7 +160,8 @@ Combined datasets with incompatible measure descriptions are marked as mixed; no
 
 ## Interactions
 
-- Data, Controls, Node Controls, and Export menus follow the companion heat-tree's compact style. The hamburger collapses the full control bar and its background, leaving only the toggle; re-clicking an open tab collapses the sub-bar.
+- The Advanced panel exposes per-dataset repulsion strength (0–500, default 180) and maximum repulsion range (default Unlimited; finite range 100–1000). The range slider's far-right stop is Unlimited. These are layout-only settings and do not alter network topology or scientific edge weights. Finite range is in layout units, not genetic distance or guaranteed screen pixels; limiting range may bring disconnected components closer. **Refresh layout** starts a new arrangement for the current view without rebuilding the network.
+- Data, Controls, Node Controls, Advanced, and Export menus follow the companion heat-tree's compact style. The hamburger collapses the full control bar and its background, leaving only the toggle; re-clicking an open tab collapses the sub-bar.
 - Group-by recomputes MLG contraction and the MSN on the selected metadata group rather than merely hiding nodes from the all-sample network. Select “All samples” to rebuild the full network.
 - The default is Clustered view. Expanded view shows pre-MSN contracted MLG nodes; Clustered view shows post-MSN component meta-nodes. Node pies show composition of the selected variable, including mixed populations within an MLG.
 - The Data tab chooses among metadata columns containing loaded sample IDs. The Node Controls tab offers a pencil-accessed color editor with an editable 2–8 stop interpolation palette, maximum color count, and legend title.

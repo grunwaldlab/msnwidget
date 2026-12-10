@@ -25,7 +25,7 @@ Gzip-compressed FASTA and ZIP files containing exactly one parsable data file ar
 
 ## VCF
 
-Plain VCF text, `.vcf.gz`, and ZIP files containing one parsable file are supported. The VCF must contain sample columns and a `GT` field at each record. Calls are compared as unordered allele-index multisets (for example, `0|1` equals `1/0`). Partially missing calls are missing at that site. This is genotype-call comparison, not allele-dosage distance or haplotype inference. FILTER is not applied; indexed or streamed VCF is not supported.
+Plain VCF text, `.vcf.gz`, and ZIP files containing one parsable file are supported. Gzip input may contain multiple concatenated members; they are decompressed in sequence. The VCF must contain sample columns and a `GT` field at each record. Calls are compared as unordered allele-index multisets (for example, `0|1` equals `1/0`). Partially missing calls are missing at that site. This is genotype-call comparison, not allele-dosage distance or haplotype inference. FILTER is not applied; indexed or streamed VCF is not supported.
 
 ## Distance and similarity matrices
 

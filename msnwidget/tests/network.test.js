@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import Graph from 'graphology';
 import { gzipSync, strToU8, zipSync } from 'fflate';
 import { deriveDisplayGraph } from '../src/display.js';
@@ -78,12 +79,35 @@ test('VCF MSN construction does not eagerly compute Median Joining', () => {
 });
 
 test('parseDataset accepts gzip files and ZIP archives with exactly one VCF', () => {
-  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1';
+  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/0\t1/1';
   const expected = parseVcf(vcf);
   assert.deepEqual(parseDataset(gzipSync(strToU8(vcf)), 'vcf.gz'), expected);
   assert.deepEqual(parseDataset(zipSync({ 'nested/data.vcf': strToU8(vcf) }), 'vcf.zip'), expected);
   assert.deepEqual(parseDataset(zipSync({ 'nested/data.vcf': strToU8(vcf) }), 'zip'), expected);
   assert.throws(() => parseDataset(zipSync({ 'a.vcf': strToU8(vcf), 'b.vcf': strToU8(vcf) }), 'vcf.zip'), /exactly one/);
+
+  const firstRecord = vcf.indexOf('1\t1\t');
+  const header = vcf.slice(0, firstRecord);
+  const records = vcf.slice(firstRecord);
+  const concatenatedGzip = new Uint8Array([
+    ...gzipSync(strToU8(header)),
+    ...gzipSync(strToU8(records)),
+  ]);
+  assert.deepEqual(parseDataset(concatenatedGzip, 'vcf.gz'), expected);
+  assert.deepEqual(
+    parseDataset(zipSync({ 'nested/data.vcf.gz': concatenatedGzip }), 'zip'),
+    expected,
+  );
+  const truncatedSecondMember = new Uint8Array([
+    ...gzipSync(strToU8(header)),
+    ...gzipSync(strToU8(records)).slice(0, -4),
+  ]);
+  assert.throws(() => parseDataset(truncatedSecondMember, 'vcf.gz'), /EOF|gzip/i);
+  assert.throws(
+    () => parseDataset(gzipSync(strToU8(vcf)).slice(0, -4), 'vcf.gz'),
+    /EOF|gzip/i,
+  );
+  assert.throws(() => parseDataset(new Uint8Array([1, 2, 3]), 'vcf.gz'), /gzip/i);
 });
 
 test('nested alignment datasets share metadata without merging their networks', () => {
@@ -159,6 +183,10 @@ test('parseDataset accepts gzip files and ZIP archives with exactly one FASTA', 
   const fasta = '>a description\nACGT\n>b\nACGA';
   const expected = parseFasta(fasta);
   assert.deepEqual(parseDataset(gzipSync(strToU8(fasta)), 'fasta.gz'), expected);
+  assert.deepEqual(parseDataset(new Uint8Array([
+    ...gzipSync(strToU8('>a description\nACGT\n')),
+    ...gzipSync(strToU8('>b\nACGA')),
+  ]), 'fasta.gz'), expected);
   assert.deepEqual(parseDataset(zipSync({ 'nested/data.fasta': strToU8(fasta) }), 'fasta.zip'), expected);
   assert.deepEqual(parseDataset(zipSync({ 'nested/data.fasta': strToU8(fasta) }), 'zip'), expected);
   assert.throws(() => parseDataset(zipSync({ 'a.fasta': strToU8(fasta), 'b.fasta': strToU8(fasta) }), 'zip'), /exactly one/);
@@ -167,6 +195,36 @@ test('parseDataset accepts gzip files and ZIP archives with exactly one FASTA', 
 test('parseDataset recurses through nested compressed archives', () => {
   const fasta = '>a\nACGT\n>b\nACGA';
   assert.deepEqual(parseDataset(zipSync({ 'alignments/data.fasta.gz': gzipSync(strToU8(fasta)) }), 'zip'), parseFasta(fasta));
+});
+
+test('published P. rubi example retains all genotypes and matching metadata', async () => {
+  const [vcfBytes, transportBytes, metadataText] = await Promise.all([
+    readFile(new URL('../docs/public/data/prubi_gbs.vcf.gz', import.meta.url)),
+    readFile(new URL('../docs/public/data/prubi_gbs.vcf.gz.bin', import.meta.url)),
+    readFile(new URL('../docs/public/data/population_data.gbs.txt', import.meta.url), 'utf8'),
+  ]);
+  assert.deepEqual(transportBytes, vcfBytes);
+  const dataset = parseDataset(new Uint8Array(vcfBytes), 'vcf.gz');
+  const sampleIds = dataset.samples.map((sample) => sample.id);
+  const metadata = parseMetadata(metadataText, { sampleIds, idColumn: 'AccessID' });
+
+  assert.equal(dataset.samples.length, 94);
+  assert.equal(dataset.samples[0].variants.length, 615);
+  assert.equal(new Set(sampleIds).size, 94);
+  assert.equal(metadata.length, 94);
+  assert.deepEqual(metadata.map((row) => row.id), sampleIds);
+  assert.deepEqual(new Set(metadata.map((row) => row.State)), new Set(['CA', 'OR', 'WA']));
+
+  const result = buildNetwork(dataset, {
+    metadata,
+    measure: { mode: 'count', title: 'Different genotype calls', unit: 'genotype calls' },
+  });
+  assert.equal(result.stats.samples, 94);
+  assert.equal(result.stats.variantSites, 615);
+  assert.deepEqual(result.stats.unmatchedMetadata, []);
+  assert.equal(result.stats.measure.mode, 'count');
+  assert.equal(result.stats.measure.title, 'Different genotype calls');
+  assert.equal(result.stats.measure.unit, 'genotype calls');
 });
 
 test('distance matrices infer similarity or dissimilarity from their diagonal', () => {

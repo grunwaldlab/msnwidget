@@ -1,6 +1,6 @@
 import VCFParser from "@gmod/vcf";
 import { csvParse, tsvParse } from "d3";
-import { gunzipSync, strFromU8, unzipSync } from "fflate";
+import { Gunzip, gunzipSync, strFromU8, unzipSync } from "fflate";
 import { isDateValue, validateSamples } from "./utils.js";
 
 const BASES = new Set("ACGT");
@@ -81,13 +81,49 @@ function compressedFormatFromName(name) {
   return null;
 }
 
+function gunzipAllMembers(bytes) {
+  const memberOffsets = [0];
+  const gunzip = new Gunzip(() => {});
+  gunzip.onmember = (offset) => memberOffsets.push(offset);
+  gunzip.push(bytes, true);
+
+  // Keep the existing single-member decoder's validation behavior. Gunzip's
+  // streaming API locates concatenated members, but does not itself report all
+  // truncated streams as errors.
+  if (memberOffsets.length === 1) {
+    return gunzipSync(bytes);
+  }
+
+  memberOffsets.push(bytes.length);
+  const members = [];
+  let totalLength = 0;
+  for (let index = 0; index < memberOffsets.length - 1; index++) {
+    const start = memberOffsets[index];
+    const end = memberOffsets[index + 1];
+    if (start >= end) {
+      throw new Error("Invalid gzip member boundary.");
+    }
+    const member = gunzipSync(bytes.subarray(start, end));
+    members.push(member);
+    totalLength += member.length;
+  }
+
+  const output = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const member of members) {
+    output.set(member, offset);
+    offset += member.length;
+  }
+  return output;
+}
+
 export function decompressCompressed(input, format) {
   if (!isCompressedFormat(format)) {
     throw new Error(`Unsupported compressed format: ${format}.`);
   }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (format === "gz" || /\.gz$/i.test(format)) {
-    const text = strFromU8(gunzipSync(bytes));
+    const text = strFromU8(gunzipAllMembers(bytes));
     const hint = baseFormatFromCompression(format);
     return [{ name: null, text, format: hint ?? inferFormat(null, text) }];
   }
