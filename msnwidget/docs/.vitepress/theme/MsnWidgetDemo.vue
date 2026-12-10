@@ -1,8 +1,8 @@
 <template>
   <div class="msn-widget-demo">
     <iframe
-      :src="withBase('/demo.html')"
-      title="Interactive minimum spanning network widget demo"
+      :src="withBase(props.src)"
+      :title="props.title"
       loading="lazy"
       allow="fullscreen"
     />
@@ -11,6 +11,17 @@
 
 <script setup>
 import { withBase } from "vitepress";
+
+const props = defineProps({
+  src: {
+    type: String,
+    default: "/demo.html",
+  },
+  title: {
+    type: String,
+    default: "Interactive minimum spanning network widget demo",
+  },
+});
 </script>
 
 <style scoped>

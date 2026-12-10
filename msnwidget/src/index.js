@@ -227,7 +227,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
   const zoom = d3
     .zoom()
-    .scaleExtent([0.3, 1.5])
+    .scaleExtent([0.05, 1.5])
     .filter((event) => {
       if (!control("pan").checked || control("lasso").checked || event.shiftKey || event.type === "dblclick") {
         return false;
@@ -1185,8 +1185,12 @@ export function msnWidget(container, datasets = [], options = {}) {
 
   function positionEdgeHashes(selection) {
     selection.attr("transform", (link) => {
-      const angle = Math.atan2(link.target.y - link.source.y, link.target.x - link.source.x) * 180 / Math.PI;
-      return `translate(${(link.source.x + link.target.x) / 2},${(link.source.y + link.target.y) / 2}) rotate(${angle})`;
+      const { source, target } = link;
+      if (![source.x, source.y, target.x, target.y].every(Number.isFinite)) {
+        return null;
+      }
+      const angle = Math.atan2(target.y - source.y, target.x - source.x) * 180 / Math.PI;
+      return `translate(${(source.x + target.x) / 2},${(source.y + target.y) / 2}) rotate(${angle})`;
     }).selectAll("line").attr("x1", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("x2", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("y1", -4).attr("y2", 4);
   }
 

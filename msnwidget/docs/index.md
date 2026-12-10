@@ -15,7 +15,11 @@ hero:
       link: https://github.com/grunwaldlab/msnwidget
 ---
 
-<MsnWidgetDemo />
+## Explore a published dataset
+
+The live example uses 94 *Phytophthora rubi* isolates and 615 GBS variants from Tabima et al. (2018), with samples colored by state. Its network uses `msnwidget`'s genotype-call distance; it is not a reproduction of the paper's `poppr::bitwise.dist` network. See the [full example and citation](/guide/examples#tabima-et-al-2018-p-rubi-gbs).
+
+<MsnWidgetDemo src="/prubi-demo.html" title="Tabima et al. 2018 Phytophthora rubi GBS network" />
 
 This package is **not yet published on npm**. The live demo above and examples on this site use a self-hosted build of the widget.
 

@@ -109,6 +109,26 @@ test('VCF sample popups report the number of variant sites', async ({ page }) =>
   await expect(page.locator('.msnw-popup')).toContainText('Variant sites: 2');
 });
 
+test('initial edge labels omit transforms until node coordinates are available', async ({ page }) => {
+  const invalidTransforms = [];
+  page.on('console', message => {
+    if (message.type() === 'error' && message.text().includes('translate(NaN,NaN)')) {
+      invalidTransforms.push(message.text());
+    }
+  });
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'initial-position-widget';
+    host.style.cssText = 'width:800px;height:600px';
+    document.body.append(host);
+    const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t0/1\t1/1';
+    window.initialPositionWidget = msnWidget(host, { vcf });
+    await window.initialPositionWidget.ready;
+  });
+  expect(invalidTransforms).toEqual([]);
+});
+
 test('settings hamburger and zoom slider are accessible and synchronized', async ({ page }) => {
   const toolbar = page.locator('.msnw-tabs');
   const subbar = page.locator('.msnw-settings');
@@ -149,7 +169,12 @@ test('settings hamburger and zoom slider are accessible and synchronized', async
   await page.locator('[data-tab="controls"]').click();
   await expect(subbar).toBeVisible();
   await page.locator('[data-control="auto"]').uncheck();
-  await page.locator('[data-control="zoom"]').evaluate(element => { element.value = '0.5'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+  const zoomSlider = page.locator('[data-control="zoom"]');
+  await expect(zoomSlider).toHaveAttribute('min', '0.05');
+  await zoomSlider.evaluate(element => { element.value = '0.05'; element.dispatchEvent(new Event('input', { bubbles: true })); });
+  await expect(page.locator('[data-value="zoom"]')).toHaveText('0.05×');
+  expect(await page.locator('.msnw-canvas').evaluate(element => element.__zoom.k)).toBeCloseTo(0.05);
+  await zoomSlider.evaluate(element => { element.value = '0.5'; element.dispatchEvent(new Event('input', { bubbles: true })); });
   await expect(page.locator('[data-value="zoom"]')).toHaveText('0.50×');
   await expect(page.locator('[data-control="distance-cutoff"]')).toHaveAttribute('min', '0');
   expect(Number(await page.locator('[data-control="distance-cutoff"]').getAttribute('max'))).toBeGreaterThan(0);
@@ -756,12 +781,34 @@ test('FASTA and distance matrix uploads; validation failure preserves prior grap
 });
 
 test('uploads gzip VCF and ZIP archives containing one VCF', async ({ page }) => {
-  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1';
+  const vcf = '##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\t1/1\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/0\t1/1';
   await page.locator('[data-control="input"]').setInputFiles({
     name: 'cohort.vcf.gz', mimeType: 'application/gzip', buffer: Buffer.from(gzipSync(strToU8(vcf))),
   });
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
   expect((await readStats(page)).kind).toBe('variants');
+  expect((await readStats(page)).variantSites).toBe(2);
+
+  const firstRecord = vcf.indexOf('1\t1\t');
+  const concatenatedGzip = new Uint8Array([
+    ...gzipSync(strToU8(vcf.slice(0, firstRecord))),
+    ...gzipSync(strToU8(vcf.slice(firstRecord))),
+  ]);
+  await page.locator('[data-control="input"]').setInputFiles({
+    name: 'cohort-multimember.vcf.gz',
+    mimeType: 'application/gzip',
+    buffer: Buffer.from(concatenatedGzip),
+  });
+  await expect.poll(async () => (await readStats(page)).variantSites).toBe(2);
+
+  await page.evaluate(async (compressed) => {
+    await window.networkWidget.load({
+      compressedVcf: new Uint8Array(compressed),
+      compressedFormat: 'vcf.gz',
+    });
+  }, Array.from(concatenatedGzip));
+  await expect.poll(async () => (await readStats(page)).variantSites).toBe(2);
+
   await page.locator('[data-control="input"]').setInputFiles({
     name: 'cohort.zip', mimeType: 'application/zip', buffer: Buffer.from(zipSync({ 'cohort.vcf': strToU8(vcf) })),
   });
