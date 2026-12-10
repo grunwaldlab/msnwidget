@@ -79,6 +79,8 @@ try {
 }
 ```
 
+The Advanced toolbar panel exposes per-dataset **Repulsion strength** (`0–500`, default `180`) and **Repulsion range** (default Unlimited). The range slider's rightmost stop is Unlimited; other stops select `100–1000` layout units. These affect visual force layout only and do not change network construction or scientific edge weights. A finite maximum range is measured in layout units, not genetic distance or guaranteed on-screen pixels. Settings are retained per dataset for the lifetime of the widget instance. **Refresh layout** creates a new arrangement of the current view without rebuilding the network or changing its data-derived settings.
+
 ## Named parser exports
 
 The package entry point also exports these parser utilities:

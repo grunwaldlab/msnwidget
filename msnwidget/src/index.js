@@ -132,7 +132,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     ? Number(options.distanceCutoff)
     : null;
   const configuredThreshold = Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : null;
-  let graph = null, msnGraph = null, medianGraph = null, medianNodes = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, canShowDifferenceCounts = false, networkMode = "mlg", medianEpsilon = Number(options.medianEpsilon) || 0, stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
+  let graph = null, msnGraph = null, medianGraph = null, medianNodes = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, canShowDifferenceCounts = false, networkMode = "mlg", medianEpsilon = Number(options.medianEpsilon) || 0, stats = null, clusters = new Map(), simulation, renderVersion = 0, layoutRefreshSequence = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
     height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, hasLoadedNetwork = false, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
   let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
   let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null, activeMeasure = { type: "distance", title: "Sequence differences", unit: "" };
@@ -189,7 +189,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   } else {
     datasetList = [structuredClone(datasets)];
   }
-  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), measureSettingsByDataset = new WeakMap(), edgeDomainByDataset = new WeakMap(), cutoffMaxByDataset = new WeakMap(), cutoffByDataset = new WeakMap(), publicSources = new WeakMap(), reportedErrors = new WeakSet();
+  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), measureSettingsByDataset = new WeakMap(), layoutSettingsByDataset = new WeakMap(), edgeDomainByDataset = new WeakMap(), cutoffMaxByDataset = new WeakMap(), cutoffByDataset = new WeakMap(), publicSources = new WeakMap(), reportedErrors = new WeakSet();
   const sizeLegendDimensions = { width: 190, height: 86 };
 
   function scaleSizeLegend(scale) {
@@ -294,6 +294,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     medianControl.hidden = networkMode !== "haplotype";
     legends.hidden = !datasetLoaded;
     emptyState.hidden = !datasetLoaded || rendered.nodes.length > 0;
+    find('[data-action="refresh-layout"]').disabled = !datasetLoaded;
 
     tabs.forEach((tab) => {
       const available = datasetLoaded || tab.dataset.tab === "data";
@@ -392,6 +393,56 @@ export function msnWidget(container, datasets = [], options = {}) {
     if (!source) return new Map();
     if (!cache.has(source)) cache.set(source, new Map());
     return cache.get(source);
+  }
+
+  const defaultLayoutSettings = () => ({ strength: 180, maxDistance: null });
+
+  function layoutSettingsFor(source) {
+    if (!source) return defaultLayoutSettings();
+    if (!layoutSettingsByDataset.has(source)) {
+      layoutSettingsByDataset.set(source, defaultLayoutSettings());
+    }
+    return layoutSettingsByDataset.get(source);
+  }
+
+  function syncLayoutControls(source = currentSource) {
+    const layout = layoutSettingsFor(source);
+    control("repulsion-strength").value = String(layout.strength);
+    find('[data-value="repulsion-strength"]').value = String(layout.strength);
+    find('[data-value="repulsion-strength"]').textContent = String(layout.strength);
+    const rangeInput = control("repulsion-distance");
+    const unlimited = layout.maxDistance === null;
+    rangeInput.value = unlimited ? rangeInput.max : String(layout.maxDistance);
+    rangeInput.setAttribute("aria-valuetext", unlimited ? "Unlimited" : `${layout.maxDistance} layout units`);
+    find('[data-value="repulsion-distance"]').value = unlimited ? "Unlimited" : String(layout.maxDistance);
+    find('[data-value="repulsion-distance"]').textContent = unlimited ? "Unlimited" : String(layout.maxDistance);
+  }
+
+  function seedRefreshPositions(nodes) {
+    if (!nodes.length) return;
+    const seed = (Math.imul(++layoutRefreshSequence, 0x9e3779b1) ^ nodes.length) >>> 0;
+    let state = seed || 1;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 0x100000000;
+    };
+    nodes.forEach((node) => {
+      node.x = width * (0.2 + random() * 0.6);
+      node.y = height * (0.2 + random() * 0.6);
+      node.vx = 0;
+      node.vy = 0;
+      node.fx = null;
+      node.fy = null;
+    });
+  }
+
+  function applyLayoutSettings() {
+    if (!currentSource || destroyed) return;
+    const layout = layoutSettingsFor(currentSource);
+    const charge = simulation?.force("charge");
+    if (!charge) return;
+    charge.strength(-layout.strength).distanceMax(layout.maxDistance ?? Infinity);
+    simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart();
   }
 
   function measureSettingsFor(source) {
@@ -746,6 +797,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       updateFields();
       updateAvailability();
       syncMeasureControls();
+      syncLayoutControls(source);
       updateCutoffControl();
       render();
     } catch (error) {
@@ -1313,9 +1365,13 @@ export function msnWidget(container, datasets = [], options = {}) {
 
   // manually verified
   function createSimulation() {
+    const layout = layoutSettingsFor(currentSource);
+    const charge = d3.forceManyBody()
+      .strength(-layout.strength)
+      .distanceMax(layout.maxDistance ?? Infinity);
     simulation = d3
       .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 50 + normalizedEdgeWeight(d.weight, d) * 50).strength(0.65))
-      .force("charge", d3.forceManyBody().strength(-180)).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
+      .force("charge", charge).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
       .force("bounds", () => {
         const minimumZoom = zoom.scaleExtent()[0]; // ensure that nodes stay within the visible area of the SVG, accounting for zoom level and node radius
         const xInset = width * (1 - 1 / minimumZoom) / 2;
@@ -1389,7 +1445,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     boundarySelection.call(drag);
   }
 
-  function render({ transitionFrom = null } = {}) {
+  function render({ transitionFrom = null, refreshLayout: freshLayout = false } = {}) {
     if (!graph || destroyed) {
       return;
     }
@@ -1401,8 +1457,13 @@ export function msnWidget(container, datasets = [], options = {}) {
     simulation?.stop();
     dragging = false;
     deriveDisplayGraph();
-    restoreCachedPositions();
-    const transitionStarts = computeTransitionStarts(transitionFrom);
+    if (freshLayout) {
+      positions.clear();
+      seedRefreshPositions(rendered.nodes);
+    } else {
+      restoreCachedPositions();
+    }
+    const transitionStarts = computeTransitionStarts(freshLayout ? null : transitionFrom);
     renderBoundaries();
     const { links, edgeLabels, edgeHashes } = renderLinks();
     renderNodes();
@@ -1484,6 +1545,11 @@ export function msnWidget(container, datasets = [], options = {}) {
     find('[data-action="unhide"]').disabled = !hidden.size && !excludedSampleIds.size;
     find('[data-action="unhide"]').textContent = excludedSampleIds.size ? "Restore original network" : "Unhide all";
     find('[data-action="recalculate-hidden"]').disabled = !hidden.size || excludedSampleIds.size > 0;
+  }
+
+  function refreshCurrentLayout() {
+    if (!graph || destroyed) return;
+    render({ refreshLayout: true });
   }
 
   const makeLegendSvg = (width, height, aria, attrs = {}) => {
@@ -1843,6 +1909,9 @@ export function msnWidget(container, datasets = [], options = {}) {
       case "fit":
         fit();
         break;
+      case "refresh-layout":
+        refreshCurrentLayout();
+        break;
       case "export":
         run(runExportPlot(control("export-format").value, exportContext));
         break;
@@ -2006,6 +2075,24 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
   control("zoom").addEventListener("input", (event) => svg.call(zoom.scaleTo, Number(event.target.value)));
   root.addEventListener("input", (event) => {
+    if (["repulsion-strength", "repulsion-distance"].includes(event.target.dataset.control)) {
+      if (!currentSource || destroyed) return;
+      const name = event.target.dataset.control;
+      const input = event.target;
+      const minimum = Number(input.min);
+      const maximum = Number(input.max);
+      const step = Number(input.step) || 1;
+      const value = Math.max(minimum, Math.min(maximum, minimum + Math.round((Number(input.value) - minimum) / step) * step));
+      input.value = String(value);
+      const layout = layoutSettingsFor(currentSource);
+      if (name === "repulsion-strength") {
+        layout.strength = value;
+      } else {
+        layout.maxDistance = value === maximum ? null : value;
+      }
+      syncLayoutControls();
+      applyLayoutSettings();
+    }
     if (event.target.matches('[data-control="median-epsilon"]')) {
       setMedianEpsilon(event.target.value);
     }
