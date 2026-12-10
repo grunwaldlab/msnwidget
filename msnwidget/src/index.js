@@ -3,7 +3,7 @@ import Graph from "graphology";
 import indexHtml from "../index.html?raw";
 import { buildNetwork, combineMetadataRows, normalizeMetadataRows, findMetadataIdColumns, computeMedianJoiningNetwork, parseDataset, parseMetadata, summarizeMetadata } from "./network.js";
 import { isDateValue } from "./utils.js";
-import "./exports.js";
+import { exportPlot as runExportPlot } from "./exports.js";
 import { deriveDisplayGraph as deriveMixedDisplayGraph } from "./display.js";
 import { createPaletteController } from "./palette.js";
 import "./widget.css";
@@ -127,8 +127,13 @@ export function msnWidget(container, datasets = [], options = {}) {
   const layer = svg.append("g"), boundaryLayer = layer.append("g"), linkLayer = layer.append("g"), nodeLayer = layer.append("g");
   const lassoPath = svg.append("path").attr("fill", "#287b7820").attr("stroke", "#287b78").attr("stroke-width", 1.5).attr("pointer-events", "none");
 
+  const configuredDistanceCutoff = Number.isFinite(Number(options.distanceCutoff))
+    ? Number(options.distanceCutoff)
+    : Number.isFinite(Number(options.threshold))
+      ? 1 - Number(options.threshold)
+      : 0;
   let graph = null, msnGraph = null, medianGraph = null, medianNodes = null, distanceMatrix = null, mutationMatrix = null, canShowMutationCounts = false, networkMode = "mlg", medianEpsilon = Number(options.medianEpsilon) || 0, stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
-    height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
+    height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, hasLoadedNetwork = false, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
   let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
   let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null;
 
@@ -191,8 +196,9 @@ export function msnWidget(container, datasets = [], options = {}) {
     if (!sizeLegendNode) {
       return;
     }
+    find(".msnw-legends").style.transform = scale > 1 ? `scale(${1 / scale})` : "";
     const circles = [...sizeLegendNode.querySelectorAll("circle")], labels = [...sizeLegendNode.querySelectorAll("[data-frequency]")], radii = circles.map((circle) => Number(circle.dataset.baseRadius) * scale);
-    const preferredGap = 16, horizontalMargin = 8, titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
+    const preferredGap = 16, horizontalMargin = Math.max(3, Math.min(18, 8 + (1 - scale) * 10)), titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
     const radiusTotal = radii.reduce((sum, radius) => sum + radius, 0);
     const minimumWidth = 2 * horizontalMargin + 2 * radiusTotal + preferredGap * (radii.length - 1), width = Math.max(sizeLegendDimensions.width, minimumWidth);
     const horizontalOverflow = Math.max(0, minimumWidth - sizeLegendDimensions.width);
@@ -249,9 +255,12 @@ export function msnWidget(container, datasets = [], options = {}) {
     console.error("[MSN widget]", reported);
   }
 
-  function createMetadataTable(name, data, idColumn) {
+  function createMetadataTable(name, data, idColumn, deferIdDetection = false) {
     if (typeof data !== "string") {
       return { name, rows: data };
+    }
+    if (deferIdDetection) {
+      return { name, raw: data, idColumns: [], idColumn: idColumn ?? null, rows: [] };
     }
     const idColumns = findMetadataIdColumns(data, allSampleIds);
     if (!idColumns.length) {
@@ -369,10 +378,12 @@ export function msnWidget(container, datasets = [], options = {}) {
   function updateDistanceCutoffRange() {
     const edgeWeights = graph?.edges().map((edge) => graph.getEdgeAttribute(edge, "weight")) ?? [];
     maxDistanceCutoff = Math.max(0, ...edgeWeights);
-    distanceCutoff = 0;
+    const requestedCutoff = hasLoadedNetwork ? distanceCutoff : configuredDistanceCutoff;
+    distanceCutoff = Math.max(0, Math.min(maxDistanceCutoff, requestedCutoff));
     control("distance-cutoff").min = 0;
     control("distance-cutoff").max = maxDistanceCutoff;
-    control("distance-cutoff").value = 0;
+    control("distance-cutoff").value = distanceCutoff;
+    hasLoadedNetwork = true;
   }
 
   async function load(source, settings = {}) {
@@ -398,7 +409,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       if (!preserveMetadata && !metadataByDataset.has(source) && source.metadata?.length) {
         const separateRows = Array.isArray(source.metadata) && source.metadata.length && source.metadata.every((table) => Array.isArray(table));
         if (source.metadata[0]?.data !== undefined) {
-          tables = source.metadata.map((table) => createMetadataTable(table.name ?? "Metadata", table.data, table.idColumn));
+          tables = source.metadata.map((table) => createMetadataTable(table.name ?? "Metadata", table.data, table.idColumn, true));
         } else if (separateRows) {
           tables = source.metadata.map((rows, index) => ({ name: `Metadata ${index + 1}`, rows }));
         } else {
@@ -508,6 +519,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       return {...table, idColumns, idColumn, rows: parseMetadata(table.raw, { idColumn, sampleIds: allSampleIds })}; // parse the metadata using the selected ID column
     });
     const previous = control("metadata-table").value; // remember the previously selected table index
+    control("metadata-table").replaceChildren(new Option("No metadata", ""));
     metadataTables.forEach((table, i) =>
       control("metadata-table").add(new Option(table.name, String(i))),
     );
@@ -708,6 +720,11 @@ export function msnWidget(container, datasets = [], options = {}) {
     const details = document.createElement("p");
     details.textContent = `${node.frequency ?? node.sampleIds.length} samples / ${((node.missingRate ?? 0) * 100).toFixed(1)}% missing sites`;
     content.append(details);
+    if (Number.isFinite(stats?.variantSites)) {
+      const variants = document.createElement("p");
+      variants.textContent = `Variant sites: ${stats.variantSites}`;
+      content.append(variants);
+    }
 
     const ids = document.createElement("p");
     ids.className = "msnw-ids";
@@ -818,6 +835,17 @@ export function msnWidget(container, datasets = [], options = {}) {
       .on("dblclick", (event, d) => {
         event.stopPropagation();
         showPopup(d, clusterOf(d));
+      })
+      .on("keydown", (event, d) => {
+        if (event.key === " " || event.key === "Spacebar") {
+          event.preventDefault();
+          event.stopPropagation();
+          select(d, idsOf(d));
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          showPopup(d, clusterOf(d));
+        }
       });
   }
 
@@ -1353,6 +1381,10 @@ export function msnWidget(container, datasets = [], options = {}) {
     render({ transitionFrom });
   }
 
+  function setThreshold(similarity) {
+    return setDistanceCutoff(1 - Number(similarity));
+  }
+
   function ensureMedianGraph() {
     if (medianGraph) {
       return true;
@@ -1697,7 +1729,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
   // load() reports its own failures; this suppresses the unused promise rejection.
   ready.catch(() => {});
-  return { ready, load, setMetadata, setDistanceCutoff, setMode: setNetworkMode, setNetworkMode, setMedianEpsilon, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
+  return { ready, load, setMetadata, setDistanceCutoff, setThreshold, setMode: setNetworkMode, setNetworkMode, setMedianEpsilon, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
     getState: () => {
       const group = groupChoices[Number(control("group-value").value)];
       return { threshold: 1 - distanceCutoff, distanceCutoff, networkMode, networkType: networkMode, medianEpsilon, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};

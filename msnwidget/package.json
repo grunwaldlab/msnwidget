@@ -2,12 +2,12 @@
   "name": "msnwidget",
   "version": "0.0.0",
   "type": "module",
-  "main": "./dist-lib/msnwidget.umd.min.js",
+  "main": "./dist-lib/msnwidget.umd.min.cjs",
   "module": "./dist-lib/msnwidget.es.min.js",
   "exports": {
     ".": {
       "import": "./dist-lib/msnwidget.es.min.js",
-      "require": "./dist-lib/msnwidget.umd.min.js"
+      "require": "./dist-lib/msnwidget.umd.min.cjs"
     },
     "./core": "./src/index.js",
     "./style.css": "./dist-lib/msnwidget.css"
@@ -31,8 +31,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "build:lib": "vite build --mode library",
+    "build:lib": "vite build --mode library && node scripts/write-build-info.js",
     "test": "node --test tests/network.test.js",
+    "test:umd": "npm run build:lib && playwright test tests/umd.spec.js",
     "test:browser": "npm run build:lib && playwright test",
     "prepack": "npm run build:lib"
   },

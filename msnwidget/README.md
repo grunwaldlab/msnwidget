@@ -7,17 +7,18 @@ A browser-based implementation of the genomic MSN workflow, using Graphology for
 Run commands from this directory (`msnwidget/`):
 
 ```sh
-npm install
+npm ci
 npm run dev
 npm test
 npx playwright install chromium
 npm run test:browser
 npm run build
 npm run build:lib
-npm run build:offline
 ```
 
-`build` produces the demo in `dist/`. `build:lib` produces the ES module, stylesheet, and worker in `dist-lib/`. `build:offline` produces a self-contained IIFE and stylesheet in `dist-offline/`; open `offline-demo.html` directly with `file://` to try it. The offline bundle forces main-thread computation and includes its dependencies, including PDF export support.
+Run these commands from this directory (`msnwidget/`). `build` produces the development demo in `dist/`. `build:lib` produces self-contained browser distributions and one stylesheet in `dist-lib/`: `msnwidget.umd.min.js`, `msnwidget.iife.min.js`, `msnwidget.es.min.js`, and `msnwidget.css`. It also writes `msnwidget.umd.min.cjs`, an identical UMD file with a CommonJS extension for Node's `require()` entry. The UMD and IIFE bundle their runtime dependencies, including PDF export support; they do not need separately loaded JavaScript libraries or chunks. The CSS must be included separately. The UMD exposes `window.msnwidget.msnWidget` when loaded with a classic `<script>` tag. The ES module is also bundled without runtime JS dependencies. `build-info.json` records source/tool versions and SHA-256 hashes, and `THIRD_PARTY_LICENSES.md` carries bundled dependency notices.
+
+`offline-demo.html` uses the IIFE and stylesheet from `dist-lib/`; build them first with `npm run build:lib`, then open the demo with `file://`. A built-artifact browser smoke test can be run alone with `npm run test:umd`; `npm run test:browser` runs the complete browser suite, including that smoke test.
 
 ## Embedding
 
@@ -42,7 +43,6 @@ const widget = msnWidget(
     algorithm: "prim",
     mlgContraction: { method: "farthest", threshold: 0 },
     includeTies: false,
-    offline: false,
     metric: "bitwise", // FASTA/VCF only; also supports 'proportion'
     // widthScale: 'similarity', // Reverse the edge-width mapping.
   },
@@ -61,9 +61,9 @@ await widget.exportPlot("svg"); // Also png, pdf, and json; triggers a download.
 widget.destroy();
 ```
 
-The regular library uses a local worker when available and falls back to the main thread if worker startup fails. Set `offline: true` to skip the worker explicitly. For `file://`, use the self-contained `dist-offline/msnwidget.iife.js` bundle and its CSS rather than source ES modules. A regular embedded widget fills its host, so give that host a definite width and height.
+For `file://`, use the self-contained `dist-lib/msnwidget.iife.min.js` bundle and `dist-lib/msnwidget.css` rather than source ES modules. A regular embedded widget fills its host, so give that host a definite width and height.
 
-Pass an array of dataset objects to populate the Data menu, or omit datasets to create an empty uploadable widget. `widget.load(dataset)` asynchronously replaces the active dataset. A newer load cancels the previous worker and rejects its promise with `AbortError`; destruction also cancels a pending load. Load failures keep the prior valid graph visible, log the error to the console, and reject the returned promise. Await `ready` or `load()` before accessing the graph or assigning metadata. Metadata tables are associated with the dataset where they were uploaded; switching datasets does not silently reuse the previous dataset's metadata. Multiple widgets can coexist independently.
+Pass an array of dataset objects to populate the Data menu, or omit datasets to create an empty uploadable widget. `widget.load(dataset)` asynchronously replaces the active dataset. A newer load supersedes an earlier pending load, whose promise rejects with `AbortError`; destruction also cancels a pending load. Load failures keep the prior valid graph visible, log the error to the console, and reject the returned promise. Await `ready` or `load()` before accessing the graph or assigning metadata. Metadata tables are associated with the dataset where they were uploaded; switching datasets does not silently reuse the previous dataset's metadata. Multiple widgets can coexist independently.
 
 Dataset descriptors support `fasta` (text), `vcf` (text), `distanceMatrix` (object or JSON text), or parsed `{ samples, kind, matrix? }` data from the core parsers. Metadata can be rows as above, CSV/TSV text, or named tables:
 
@@ -128,12 +128,9 @@ Matrix input keeps the provided nodes separate, even when an off-diagonal distan
 ## Modules
 
 - `src/index.js`: widget factory and public API. `src/parsers.js` contains FASTA, VCF, matrix, metadata, and unified decompression parsing; `decompressCompressed` extracts parsable entries and `parseDataset` recurses on them. `src/utils.js` contains parser-independent helpers; `src/network.js` contains distances, MSN algorithms, linkage, aggregation, and D3 conversion. `network.js` is exported through `msnwidget/core` for use without a DOM.
-- `src/network.worker.js`: cancellable worker; `offline: true` skips it and runs the same core calculations synchronously.
-- `src/widget.css`: widget styles. `src/offline.js` is the self-contained `file://` entry; `offline-demo.html` demonstrates it.
+- `src/widget.css`: widget styles. `offline-demo.html` demonstrates the self-contained IIFE distribution.
 - `src/demo.js`: deterministic 60-sample demonstration without the prototype's expensive startup benchmark.
 - `tests/network.test.js`: algorithm and input validation tests.
-- `tests/widget.spec.js`: Chromium interaction, worker, export, mobile, and lifecycle tests.
+- `tests/widget.spec.js`: Chromium interaction, export, mobile, and lifecycle tests; `tests/umd.spec.js` validates the generated classic-script distribution.
 
-Resource limits are configurable. Defaults are deliberately lower for synchronous/offline mode than for worker-backed mode, and also limit alignment sites, VCF variants, and estimated pairwise work. In a local Node 24 run, network construction took about 0.32s for 250 aligned samples × 1,000 sites and 2.1s for 500 × 1,000; 100 × 10,000 sites took 0.22s. VCF took 0.25s at 100 samples × 1,000 variants, and a 500-row matrix took 1.5s. These are guardrails, not universal browser guarantees. Pairwise storage remains `O(g^2)`; Prim avoids materializing the complete graph, while Kruskal requires sorting eligible edges. A group change rebuilds distances, MSN, and linkage for that subset. The test suite currently exercises Chromium.
-
-Current defaults are worker-backed: 500 alignment samples, 250 VCF samples, or 500 matrix rows; at most 100,000 alignment sites/VCF variants and 100 million estimated pairwise work units. In offline/main-thread mode the defaults are 150 alignment samples, 100 VCF samples, or 150 matrix rows; at most 100,000 sites/variants and 200 million work units. Pass a numeric `maxSamples` to override the sample limit uniformly, or an object such as `{ alignment: 300, variants: 100, matrix: 250 }` for per-input limits. `maxSites`, `maxVariants`, and `maxPairwiseWork` override the other guardrails.
+Pairwise distance storage is quadratic in the number of samples. A group change rebuilds the network from that subset. The browser test suite currently exercises Chromium.

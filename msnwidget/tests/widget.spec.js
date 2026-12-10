@@ -54,15 +54,15 @@ test('synchronous startup, view controls, selection, popup, hide, and restore', 
   const initialStats = await readStats(page);
   expect(initialStats.samples).toBe(60);
   expect(initialStats.genotypes).toBe(24);
-  await expect(page.locator('[data-view="collapsed"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-action="contract-all"]')).toHaveAttribute('aria-pressed', 'true');
   const initialClusters = await page.evaluate(() => window.networkWidget.getState().clusters);
-  expect(initialClusters).toBeLessThan(24);
+  expect(initialClusters).toBe(24);
   await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(initialClusters);
-  await page.locator('[data-view="full"]').click();
-  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(24);
-  await page.locator('[data-view="collapsed"]').click();
+  await page.locator('[data-action="expand-all"]').click();
+  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(60);
+  await page.locator('[data-action="contract-all"]').click();
   expect(await page.locator('.msnw-canvas g[role="button"]').count()).toBe(initialClusters);
-  await page.locator('[data-view="full"]').click();
+  await page.locator('[data-action="expand-all"]').click();
   const node = page.locator('.msnw-canvas g[role="button"]').first();
   await node.focus(); await node.press('Space');
   await expect(page.locator('[data-action="hide"]')).toBeVisible();
@@ -73,11 +73,11 @@ test('synchronous startup, view controls, selection, popup, hide, and restore', 
   await page.locator('[data-action="close"]').click();
   await node.press('Space'); await node.press('Space');
   await page.locator('[data-action="hide"]').click();
-  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(23);
+  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(59);
   const state = await page.evaluate(() => ({ order: window.networkWidget.getGraph().order, ...window.networkWidget.getState() }));
   expect(state.order).toBe(24); expect(state.hidden).toHaveLength(1);
   await page.locator('[data-action="unhide"]').click();
-  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(24);
+  await expect(page.locator('.msnw-canvas g[role="button"]')).toHaveCount(60);
   expect(errors).toEqual([]);
 });
 
@@ -85,7 +85,7 @@ test('threshold recomputes clusters and metadata uploads are text-safe', async (
   await page.evaluate(() => window.networkWidget.setThreshold(1));
   await expect.poll(async () => page.evaluate(() => window.networkWidget.getState().clusters)).toBe(24);
   await page.evaluate(() => window.networkWidget.setThreshold(0.9));
-  await page.locator('[data-view="collapsed"]').click();
+  await page.locator('[data-action="contract-all"]').click();
   await expect(page.locator('.msnw-canvas g[role="button"]')).not.toHaveCount(0);
   await page.locator('[data-control="metadata"]').setInputFiles({ name: 'metadata.csv', mimeType: 'text/csv', buffer: Buffer.from('sample_id,population,value\nS001,<img src=x onerror=alert(1)>,3') });
   const node = page.locator('.msnw-canvas g[role="button"]').first();
@@ -161,15 +161,20 @@ test('switching toolbar tabs does not restart the settled force layout', async (
 });
 
 test('edge legend presents inverse similarity values with unchanged line styling', async ({ page }) => {
-  const legend = page.locator('.msnw-legends svg[aria-label="Edge dissimilarity from shortest, light, to longest, dark"]');
+  const legend = page.locator('.msnw-legends svg[aria-label="Edge similarity and branch darkness"]');
   await expect(legend).toHaveCount(1);
+  const [minimum, maximum] = await page.evaluate(() => {
+    const graph = window.networkWidget.getGraph();
+    const weights = graph.edges().map(edge => graph.getEdgeAttribute(edge, 'weight'));
+    return [Math.min(...weights), Math.max(...weights)];
+  });
   const values = await legend.evaluate(svg => [...svg.querySelectorAll('text')].slice(-2).map(item => item.textContent));
-  expect(values).toEqual(['1', '0']);
+  expect(values).toEqual([(1 - maximum).toFixed(3), (1 - minimum).toFixed(3)]);
   const lines = await legend.evaluate(svg => [...svg.querySelectorAll('line')].map(line => ({
     stroke: line.getAttribute('stroke'), width: Number(line.getAttribute('stroke-width')),
   })));
-  expect(lines[0].width).toBe(1);
-  expect(lines.at(-1).width).toBe(4);
+  expect(lines[0].width).toBeCloseTo(1 + minimum * 3);
+  expect(lines.at(-1).width).toBeCloseTo(1 + maximum * 3);
   expect(lines[0].stroke).not.toBe(lines.at(-1).stroke);
 });
 
@@ -224,8 +229,9 @@ test('samples-per-node legend scales with zoom and remains vertically stacked', 
   });
   const zoomed = await readSizeLegend();
   zoomed.radii.forEach((radius, index) => expect(radius).toBeCloseTo(initial.radii[index] * 0.5 / initialScale));
-  expect(zoomed.width).toBe(initial.width);
-  expect(zoomed.height).toBe(initial.height);
+  expect(zoomed.width).toBeGreaterThanOrEqual(190);
+  expect(zoomed.width).toBeLessThanOrEqual(initial.width);
+  expect(zoomed.height).toBeLessThanOrEqual(initial.height);
   expect(zoomed.titleSize).toBe(initial.titleSize);
   expect(zoomed.labels.map(label => label.text)).toEqual(initial.labels.map(label => label.text));
   expect(zoomed.labels.map(label => label.size)).toEqual(initial.labels.map(label => label.size));
@@ -244,7 +250,7 @@ test('samples-per-node legend scales with zoom and remains vertically stacked', 
   expect(scale).toBeGreaterThan(0);
   const stacked = await page.evaluate(() => {
     const size = document.querySelector('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]').getBoundingClientRect();
-    const edge = document.querySelector('.msnw-legends svg[aria-label="Edge similarity from 1, light and thin, to 0, dark and thick"]').getBoundingClientRect();
+    const edge = document.querySelector('.msnw-legends svg[aria-label="Edge similarity and branch darkness"]').getBoundingClientRect();
     return edge.top >= size.bottom;
   });
   expect(stacked).toBe(true);
@@ -312,7 +318,7 @@ test('collapsed singleton genotypes keep their genotype labels', async ({ page }
   expect(labels).not.toContain('C1');
 });
 
-test('group selection recomputes an MSN from group members and color scales use Viridis', async ({ page }) => {
+test('group selection recomputes an MSN and custom color controls update the palette', async ({ page }) => {
   await page.evaluate(async () => {
     await window.networkWidget.load({
       fasta: '>A1\nAAAA\n>B1\nAAAA\n>A2\nAAAT\n>B2\nTTTT',
@@ -334,14 +340,12 @@ test('group selection recomputes an MSN from group members and color scales use 
   expect(colorOptions).not.toContain('elevation');
   expect(colorOptions).not.toContain('color_by');
   await page.locator('[data-control="color"]').selectOption('year');
-  await expect(page.locator('.msnw-legends svg[aria-label="year continuous viridis scale"]')).toHaveCount(1);
+  await expect(page.locator('.msnw-legends svg[aria-label="year continuous color scale"]')).toHaveCount(1);
   const initialColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
   expect(initialColors.length).toBeGreaterThan(0);
   expect(initialColors.some(color => color !== '#287b78')).toBe(true);
-  await page.locator('[data-control="palette"]').selectOption('plasma');
-  const plasmaColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
-  expect(plasmaColors).not.toEqual(initialColors);
-  await page.locator('[data-control="palette"]').selectOption('custom');
+  await page.locator('[data-action="toggle-palette"]').click();
+  const originalPalette = await page.locator('[data-palette-stop]').evaluateAll(inputs => inputs.map(input => input.value));
   await page.locator('[data-palette-stop="0"]').evaluate(input => { input.value = '#ff0000'; input.dispatchEvent(new Event('input', { bubbles: true })); });
   const customColors = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
   expect(customColors).not.toEqual(initialColors);
@@ -352,7 +356,14 @@ test('group selection recomputes an MSN from group members and color scales use 
   await expect(page.locator('[data-action="palette-remove"]')).toBeDisabled();
   await page.locator('[data-action="palette-add"]').click();
   await expect(page.locator('[data-palette-stop]')).toHaveCount(3);
-  await page.locator('[data-control="palette"]').selectOption('viridis');
+  await page.locator('[data-action="palette-add"]').click();
+  await expect(page.locator('[data-palette-stop]')).toHaveCount(4);
+  for (let index = 0; index < originalPalette.length; index++) {
+    await page.locator(`[data-palette-stop="${index}"]`).evaluate((input, value) => {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }, originalPalette[index]);
+  }
   await page.locator('[data-control="font"]').selectOption('serif');
   await page.evaluate(() => window.networkWidget.setThreshold(0.9));
   const recolored = await page.locator('.msnw-pie path').evaluateAll(paths => paths.map(path => path.getAttribute('fill')));
@@ -542,7 +553,7 @@ test('self-contained synchronous bundle runs from a file URL', async ({ page }) 
   await page.evaluate(() => window.offlineWidget.ready);
   const state = await page.evaluate(() => window.offlineWidget.getState());
   expect(state.stats.samples).toBe(4);
-  expect(state.stats.algorithm).toBe('prim');
+  expect(state.stats.kind).toBe('alignment');
   await expect(page.locator('.msnw')).toBeVisible();
   await page.locator('[data-tab="export"]').click();
   const download = page.waitForEvent('download');
