@@ -25,7 +25,7 @@ The host needs a definite height. Load the stylesheet and IIFE bundle, then call
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="stylesheet" href="./vendor/msnwidget.css">
+    <link rel="stylesheet" href="./widget/msnwidget.css">
     <style>
       html, body { margin: 0; }
       #network { width: 100%; height: 80vh; }
@@ -33,7 +33,7 @@ The host needs a definite height. Load the stylesheet and IIFE bundle, then call
   </head>
   <body>
     <div id="network"></div>
-    <script src="./vendor/msnwidget.iife.min.js"></script>
+    <script src="./widget/msnwidget.iife.min.js"></script>
     <script>
       const widget = window.msnwidget.msnWidget("#network", {
         name: "Example isolates",
@@ -54,7 +54,9 @@ The host needs a definite height. Load the stylesheet and IIFE bundle, then call
 </html>
 ```
 
-This example is also available as a [live demo](/demo.html). The widget draws the network after its `ready` promise resolves; await it before reading the graph or state.
+<InteractiveExample title="Getting started: FASTA and metadata" />
+
+This preview runs the same HTML shown above using the documentation site's local widget bundle. The widget draws the network after its `ready` promise resolves; await it before reading the graph or state.
 
 ## 3. Add data and metadata
 
