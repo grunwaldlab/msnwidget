@@ -37,15 +37,10 @@ const widget = msnWidget(
       { id: "sample_c", population: "North", elevation: 200 },
     ],
   },
-  {
-    view: "collapsed",
-    colorBy: "population",
-    algorithm: "prim",
-    mlgContraction: { method: "farthest", threshold: 0 },
-    includeTies: false,
-    metric: "bitwise", // FASTA/VCF only; also supports 'proportion'
-    // widthScale: 'similarity', // Reverse the edge-width mapping.
-  },
+    {
+      colorBy: "population",
+      metric: "bitwise", // FASTA/VCF only; also supports 'proportion'
+    },
 );
 
 await widget.ready;
@@ -57,7 +52,7 @@ await widget.setMetadata(
 await widget.setGroup("population", "North"); // Rebuild an MSN from North samples only.
 const graph = widget.getGraph(); // Independent copy of the active group's MSN.
 const state = widget.getState();
-await widget.exportPlot("svg"); // Also png, pdf, and json; triggers a download.
+await widget.exportPlot("svg"); // Also png and pdf; triggers a download.
 widget.destroy();
 ```
 
@@ -90,26 +85,41 @@ Metadata table selection replaces, rather than merges, the active table. Uploads
 
 **VCF:** accepts uncompressed `.vcf`, gzip-compressed `.vcf.gz`, and ZIP archives containing exactly one parsable data file. It requires sample columns and a `GT` field in every record. Calls are compared as unordered allele-index multisets: `0|1` and `1/0` are equivalent. Partially missing calls count as missing at that site. Haploid, diploid, and higher-ploidy calls are retained as genotype strings; this is not allele-dosage distance or haplotype inference. FILTER is not used, and indexed/streamed VCF is not supported.
 
-**Distance matrices:** JSON with unique string IDs and a full square matrix in `[0, 1]`. A zero diagonal identifies dissimilarity; a diagonal of one identifies similarity. The upper triangle is validated and used as canonical; the internal matrix is mirrored from it. Similarity matrices are converted using `distance = 1 - similarity`:
+**Distance matrices:** JSON with unique string IDs and a full square matrix. Legacy `{ ids, matrix }` input remains supported: an all-zero diagonal means distance and an all-one diagonal means similarity. Prefer explicit `type`, `title`, and `unit` fields:
 
 ```json
 {
   "ids": ["sample_a", "sample_b", "sample_c"],
   "matrix": [
-    [0, 0.1, 0.3],
-    [0.1, 0, 0.2],
-    [0.3, 0.2, 0]
-  ]
+    [0, 4, 8],
+    [4, 0, 6],
+    [8, 6, 0]
+  ],
+  "type": "distance",
+  "title": "SNP differences",
+  "unit": "SNPs"
 }
 ```
 
-Matrix input keeps the provided nodes separate, even when an off-diagonal distance is zero. The sequence-distance metric is not applied to precomputed matrices. Graphology 0.26 cannot safely use inherited object property names as graph node IDs, so IDs such as `__proto__`, `constructor`, and `toString` are explicitly rejected.
+Distances may be any finite nonnegative values, including 1 and values greater than 1. Similarities must be in `[0, 1]`; they are converted to `1 - similarity` for network algorithms while the declared measure is retained for labels and legends. The explicit type must agree with the diagonal (distance: zero; similarity: one). The upper triangle is canonical and mirrored internally. Integer values do not imply mutation counts; use `title` and `unit` to describe their scientific meaning. Matrix inputs do not have a normalization or display-scale option. Matrix input keeps provided nodes separate, even when an off-diagonal distance is zero. The sequence-distance metric is not applied to precomputed matrices. IDs such as `__proto__`, `constructor`, and `toString` are rejected because Graphology cannot safely use inherited object property names as node IDs.
 
 **Distances:** mismatching jointly called sites divided by jointly called sites (pairwise deletion). Unknown calls are never silently interpreted as A. A pair with no jointly called sites is rejected. The bitwise option packs DNA into two bits per base with a separate called-site mask; the proportion option is an unpacked reference implementation. Both yield the same DNA distance. VCF uses genotype-call comparisons with either selection.
 
-**Pre-MSN MLG contraction and network construction:** Exact profile duplicates are grouped first. `mlgContraction` then optionally contracts those MLGs using the selected `method` (`farthest`, `average`, or `nearest`) and a strict distance threshold. The default threshold is 0, which adds no contraction beyond exact profiles, matching [Poppr's `mlg.filter`](https://grunwaldlab.github.io/poppr/reference/mlg.filter.html) threshold semantics. Contracted-group distances use the same linkage rule: maximum, average across all cross-group pairs, or minimum. The MSN algorithm (`algorithm: 'prim'` by default, or `'kruskal'`) then operates on these contracted MLGs. Edges with dissimilarity 1 (0% similarity) are omitted, yielding a forest when appropriate. `includeTies` defaults to false; when enabled, tied-edge retention follows the selected algorithm's tie decisions. Edge weights remain dissimilarities. `widthScale: 'similarity'` reverses the default edge-width mapping. `metric` applies only to FASTA/VCF (`bitwise` or `proportion`); matrix values are already calculated.
+**Network construction:** Exact sequence-profile duplicates are grouped first; matrix samples remain separate. The minimum spanning network uses the selected measure's actual values, without normalization. Finite distance 1 and greater values are valid edges; only disconnected pairs in internally combined block-diagonal datasets are omitted. `includeTies` defaults to false. `metric` is a sequence-computation implementation option (`bitwise` or `proportion`); it does not select the scientific network measure.
 
-**Post-MSN clustering:** The distance-cutoff slider uses single linkage on the constructed MSN edges: edges at or below the cutoff join nodes in the same component; longer edges do not join clusters. The slider always spans zero through the largest observed MSN edge distance and starts at zero. Moving the slider never recomputes the MLG contraction or MSN. Expanded view shows all samples and MSN edges, with above-cutoff edges dashed. Clustered view collapses post-MSN components. Dashed connectors are display-only and do not join clusters. Pre-MSN MLGs stay contracted in both views; post-MSN components have separate `C1`, `C2`, … labels. The previous `threshold` option and `setThreshold(similarity)` API remain as compatibility aliases, converting similarity to distance cutoff.
+**Network measure controls:** The Data tab provides the same measure title/unit annotations for FASTA, VCF, and matrix datasets. Sequence inputs default to jointly-called-site difference proportions and can switch to true pairwise difference counts. Count mode rebuilds the MSN using integer count weights; it is not a relabeling of proportions, and topology may change when pairs have different jointly called denominators. FASTA counts are differing called bases; VCF counts are differing genotype calls, not necessarily mutations. Title/unit edits only annotate the measure and do not transform its values. Matrix inputs keep their supplied distance/similarity semantics; bounded matrices can be explicitly and reversibly converted between distance and similarity by `1 - value`. Arbitrary matrix values cannot be converted to counts or proportions without denominators. Edits are widget-local and retained per dataset and measure mode.
+
+An optional named sequence setting can select the initial mode:
+
+```js
+msnWidget('#network', { fasta: fastaText }, {
+  measure: { mode: 'count', title: 'Different bases', unit: 'bases' }
+});
+```
+
+**Post-MSN clustering and cutoffs:** The cutoff uses single linkage on MSN edges: edges at or below the cutoff join nodes in the same component. `setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units (counts in sequence count mode). The cutoff readout and numerical edge legend use the selected measure and unit. Similarity matrices show a similarity threshold in the UI while applying the equivalent algorithmic distance cutoff internally. The legacy `setThreshold(similarity)` API remains for sequence proportion mode and bounded `[0, 1]` matrices; it throws for sequence count mode and unbounded distance matrices, and `getState().threshold` is `null` there. Expanded view shows all samples and MSN edges, with above-cutoff edges dashed. Clustered view collapses post-MSN components.
+
+Combined datasets with incompatible measure descriptions are marked as mixed; no shared unit or global cutoff is asserted. Edge stroke width/color are unitless visual encodings of selected weights. Decimal values are displayed to three significant digits; branch labels show numbers without units, while units appear in the legend title and cutoff readout. In FASTA haplotype view, hash marks remain a separate differing-base count annotation alongside the selected measure labels.
 
 ## Interactions
 
@@ -123,7 +133,7 @@ Matrix input keeps the provided nodes separate, even when an off-diagonal distan
 - Zoom/pan, fit to view, auto-fit, labels, label font, color/pie variable, subset-by controls, and legends are available. Mouse or touch dragging moves nodes; desktop Shift-drag supports lasso.
 - The legend column remains vertically stacked. Sample circles scale with plot zoom, use equal edge-to-edge gaps, move slightly inward as they shrink, and trigger a uniform scale of the full legend column before the circles run out of room.
 - Changing toolbar tabs does not reheat the force simulation; width changes can gently restart it to keep the layout responsive.
-- SVG, PNG (2x resolution), and vector PDF exports include the current view and legends. “MSN matrix (JSON)” exports a weighted adjacency matrix: diagonal zero, edge dissimilarities as weights, and `null` for absent edges. Choose image width and height in the Export panel.
+- SVG, PNG (2x resolution), and vector PDF exports include the current view and current measure legends. There is no JSON graph export. Choose image width and height in the Export panel.
 
 ## Modules
 

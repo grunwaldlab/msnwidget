@@ -4,8 +4,8 @@ import Graph from 'graphology';
 import { gzipSync, strToU8, zipSync } from 'fflate';
 import { deriveDisplayGraph } from '../src/display.js';
 import {
-  parseFasta, parseVcf, parseDataset, parseDistanceMatrix, parseMetadata, findMetadataIdColumns, packDNA, distancePacked,
-  buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, clusterByThreshold,
+  parseFasta, parseVcf, parseDataset, parseDistanceMatrix, parseMetadata, findMetadataIdColumns, packDNA, distancePacked, combineDistanceDatasets,
+  buildDistanceMatrix, buildDistanceDetails, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, clusterByThreshold, clusterByDistanceCutoff,
   collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3, computeMedianJoiningNetwork,
 } from '../src/network.js';
 
@@ -35,12 +35,36 @@ test('packed distances match reference dissimilarities across block boundaries',
   }
 });
 
+test('sequence network measures provide true pairwise counts and proportions', () => {
+  const samples = parseFasta('>a\nAAAAAAAAAA\n>b\nCCNNNNNNNN\n>c\nAACCAAAAAA').samples;
+  const proportions = buildDistanceDetails(samples);
+  const counts = buildDistanceDetails(samples, 'bitwise', { mode: 'count' });
+  assert.deepEqual(Array.from(counts.matrix), [0, 2, 2, 2, 0, 2, 2, 2, 0]);
+  assert.deepEqual(Array.from(counts.differenceCountMatrix), Array.from(counts.matrix));
+  assert.equal(proportions.matrix[1], 1);
+  assert.equal(proportions.matrix[2], 0.2);
+  assert.equal(proportions.matrix[5], 1);
+  assert.equal(counts.measure.mode, 'count');
+  assert.equal(counts.measure.unit, 'bases');
+  const countNetwork = buildNetwork({ ...parseFasta('>a\nAAAAAAAAAA\n>b\nCCNNNNNNNN\n>c\nAACCAAAAAA'), measure: { mode: 'count' } });
+  assert.ok(countNetwork.graph.edges().every((edge) => Number.isInteger(countNetwork.graph.getEdgeAttribute(edge, 'weight'))));
+  assert.ok(countNetwork.graph.edges().every((edge) => Number.isInteger(countNetwork.graph.getEdgeAttribute(edge, 'differenceCount'))));
+  assert.equal(countNetwork.stats.measure.mode, 'count');
+});
+
 test('VCF compares unordered GT calls and treats partial calls as missing', () => {
   const input = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tC,G\t.\tPASS\t.\tGT\t0|1\t1/0\n1\t2\t.\tA\tT\t.\tPASS\t.\tGT\t0/.\t1/1';
   const data = parseVcf(input);
   assert.deepEqual(data.samples[0].variants, ['0/1', null]);
   assert.deepEqual(data.samples[1].variants, ['0/1', '1/1']);
   assert.equal(buildDistanceMatrix(data.samples)[1], 0);
+  const calls = buildDistanceDetails(data.samples, 'bitwise', { mode: 'count' });
+  assert.equal(calls.matrix[1], 0);
+  assert.equal(calls.measure.title, 'Different genotype calls');
+  assert.equal(calls.measure.unit, 'genotype calls');
+  assert.equal(calls.mutationMatrix, null);
+  const differentCalls = parseVcf(input.replace('0|1\t1/0', '0|0\t1/1'));
+  assert.equal(buildDistanceDetails(differentCalls.samples, 'bitwise', { mode: 'count' }).matrix[1], 1);
   assert.throws(() => parseVcf(input.replace('1/1', '2/2')), /Invalid GT/);
   assert.throws(() => parseVcf(input.replace('0/.', '99/.')), /Invalid GT/);
   assert.throws(() => parseVcf(input.replace('0|1\t1/0', '0|1')), /column count/);
@@ -82,6 +106,55 @@ test('nested alignment datasets share metadata without merging their networks', 
   assert.equal(result.metadata[4].group, 'control');
 });
 
+test('combined sequence components with incompatible measure modes remain mixed', () => {
+  const countPart = { ...parseFasta('>a\nAAAA\n>b\nAAAT'), measure: { mode: 'count' } };
+  const proportionPart = { ...parseFasta('>c\nCCCC\n>d\nCCCT'), measure: { mode: 'proportion' } };
+  const result = buildNetwork({ datasets: [countPart, proportionPart] });
+  assert.equal(result.stats.components, 2);
+  assert.equal(result.stats.measure.mixed, true);
+  assert.equal(result.stats.measure.mode, undefined);
+});
+
+test('combined distance datasets keep disconnected pairs independent of distance magnitude', () => {
+  const first = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 1], [1, 0]], title: 'SNP differences', unit: 'SNPs' });
+  const second = parseDistanceMatrix({ ids: ['c', 'd'], matrix: [[0, 5], [5, 0]], title: 'SNP differences', unit: 'SNPs' });
+  const result = buildNetwork({ datasets: [first, second] });
+  assert.equal(result.stats.components, 2);
+  assert.equal(result.graph.size, 2);
+  assert.notEqual(result.stats.measure.mixed, true);
+  assert.equal(result.distanceMatrix, null);
+  assert.equal(result.genotypeDistanceMatrix, null);
+
+  const combined = combineDistanceDatasets([
+    { samples: first.samples, matrix: first.matrix },
+    { samples: second.samples, matrix: second.matrix },
+  ]);
+  assert.equal(combined.matrix[0 * 4 + 2], 0);
+  assert.equal(combined.connectivityMatrix[0 * 4 + 2], 0);
+  assert.equal(combined.connectivityMatrix[0 * 4 + 1], 1);
+  assert.doesNotMatch(JSON.stringify(combined), /null|Infinity/);
+  assert.throws(() => combineDistanceDatasets([
+    { samples: [{ id: 'bad-a' }, { id: 'bad-b' }], matrix: new Float64Array([0, Infinity, Infinity, 0]) },
+  ]), /finite nonnegative/);
+  const directGraph = computeMSNFromDistanceMatrix(combined.samples, combined.matrix, {
+    connectivityMatrix: combined.connectivityMatrix,
+  }).mst;
+  assert.equal(directGraph.size, 2);
+  assert.equal(graphFromDistanceMatrix(combined.samples, combined.matrix, {
+    connectivityMatrix: combined.connectivityMatrix,
+  }).size, 2);
+
+  const mixed = buildNetwork({
+    datasets: [
+      first,
+      parseDistanceMatrix({ ids: ['x', 'y'], matrix: [[0, 9], [9, 0]], title: 'Geographic distance', unit: 'km' }),
+    ],
+  });
+  assert.equal(mixed.stats.measure.mixed, true);
+  assert.deepEqual(new Set(mixed.graph.nodes().map((id) => mixed.graph.getNodeAttribute(id, 'sourceIndex'))), new Set([0, 1]));
+  assert.equal(mixed.graph.size, 2);
+});
+
 test('parseDataset accepts gzip files and ZIP archives with exactly one FASTA', () => {
   const fasta = '>a description\nACGT\n>b\nACGA';
   const expected = parseFasta(fasta);
@@ -99,14 +172,60 @@ test('parseDataset recurses through nested compressed archives', () => {
 test('distance matrices infer similarity or dissimilarity from their diagonal', () => {
   assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.3], [0.3, 0]] }).matrix], [0, 0.3, 0.3, 0]);
   const integer = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 2], [2, 0]] });
-  assert.deepEqual([...integer.matrix], [0, 1, 1, 0]);
-  assert.deepEqual([...integer.mutationMatrix], [0, 2, 2, 0]);
+  assert.deepEqual([...integer.matrix], [0, 2, 2, 0]);
+  assert.equal(integer.mutationMatrix, undefined);
+  assert.equal(integer.measure.type, 'distance');
+  assert.equal(integer.measure.title, 'Distance');
   for (const matrix of [[[0, -1], [-1, 0]], [[0, '0.3'], ['0.3', 0]], [[0, null], [null, 0]], [[0], [0]]]) {
     assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix }));
   }
   assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.2], ['ignored', 0]] }).matrix], [0, 0.2, 0.2, 0]);
   assert.deepEqual([...parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 0.7], [0.7, 1]] }).matrix], [0, 0.30000000000000004, 0.30000000000000004, 0]);
   assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 0.7], [0.7, 1]] }), /diagonal/);
+});
+
+test('matrix measures preserve arbitrary distances and require explicit semantics', () => {
+  const matrix = parseDistanceMatrix({
+    ids: ['a', 'b', 'c'],
+    matrix: [[0, 4, 8], [4, 0, 6], [8, 6, 0]],
+    type: 'distance',
+    title: 'SNP differences',
+    unit: 'SNPs',
+  });
+  assert.deepEqual([...matrix.matrix], [0, 4, 8, 4, 0, 6, 8, 6, 0]);
+  assert.equal(matrix.measure.title, 'SNP differences');
+  assert.equal(matrix.measure.unit, 'SNPs');
+  const result = buildNetwork(matrix);
+  assert.equal(result.stats.measure.title, 'SNP differences');
+  assert.deepEqual(result.graph.edges().map((key) => result.graph.getEdgeAttribute(key, 'weight')).sort((a, b) => a - b), [4, 6]);
+
+  const unitEdge = buildNetwork(parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 1], [1, 0]] }));
+  assert.equal(unitEdge.graph.size, 1);
+  assert.equal(unitEdge.graph.getEdgeAttribute(unitEdge.graph.edges()[0], 'weight'), 1);
+
+  const fractional = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 1.75], [1.75, 0]] });
+  assert.equal(buildNetwork(fractional).graph.getEdgeAttribute(buildNetwork(fractional).graph.edges()[0], 'weight'), 1.75);
+  assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 0.8], [0.8, 1]], type: 'distance' }), /does not match/);
+  assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 2], [2, 0]], type: 'similarity' }), /does not match/);
+  assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 1.2], [1.2, 1]], type: 'similarity' }), /between 0 and 1/);
+});
+
+test('distance scaling preserves deterministic MSN topology and cutoff units stay raw', () => {
+  const samples = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const matrix = new Float64Array([0, 2, 2, 2, 0, 3, 2, 3, 0]);
+  const scaled = Float64Array.from(matrix, (value) => value * 7.5);
+  const first = computeMSNFromDistanceMatrix(samples, matrix).mst;
+  const second = computeMSNFromDistanceMatrix(samples, scaled).mst;
+  const endpoints = (graph) => graph.edges().map((key) => graph.extremities(key).sort().join('~')).sort();
+  assert.deepEqual(endpoints(first), endpoints(second));
+  assert.deepEqual(first.edges().map((key) => first.getEdgeAttribute(key, 'weight')).sort((a, b) => a - b), [2, 2]);
+  assert.deepEqual(second.edges().map((key) => second.getEdgeAttribute(key, 'weight')).sort((a, b) => a - b), [15, 15]);
+  assert.equal(new Set(clusterByDistanceCutoff(first, 1).values()).size, 3);
+  assert.equal(new Set(clusterByDistanceCutoff(first, 2).values()).size, 1);
+  assert.equal(new Set(clusterByThreshold(first, 0).values()).size, 3);
+  const disconnectedSentinel = [0, Infinity, Infinity, Infinity, 0, 1, Infinity, 1, 0];
+  assert.throws(() => computeMSNFromDistanceMatrix(samples, disconnectedSentinel), /finite nonnegative/);
+  assert.throws(() => computeMSNFromDistanceMatrix(samples, disconnectedSentinel, { allowDisconnected: true }), /finite nonnegative/);
 });
 
 test('dense-matrix Prim constructs an MSN with the expected minimum total weight', () => {

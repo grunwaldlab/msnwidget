@@ -93,11 +93,34 @@ test('built UMD is a standalone classic-script browser distribution', async ({ p
 
   const samples = await page.evaluate(async () => {
     await window.emptyWidget.load({
-      distanceMatrix: { ids: ['x', 'y'], matrix: [[0, 0.2], [0.2, 0]] },
+      distanceMatrix: {
+        ids: ['x', 'y'],
+        matrix: [[0, 4], [4, 0]],
+        type: 'distance',
+        title: 'SNP differences',
+        unit: 'SNPs',
+      },
     });
-    return window.emptyWidget.getState().stats.samples;
+    const graph = window.emptyWidget.getGraph();
+    return {
+      samples: window.emptyWidget.getState().stats.samples,
+      weight: graph.getEdgeAttribute(graph.edges()[0], 'weight'),
+      threshold: window.emptyWidget.getState().threshold,
+    };
   });
-  expect(samples).toBe(2);
+  expect(samples.samples).toBe(2);
+  expect(samples.weight).toBe(4);
+  expect(samples.threshold).toBeNull();
+  expect(await page.evaluate(() => {
+    try {
+      window.emptyWidget.setThreshold(0.9);
+      return false;
+    } catch (error) {
+      return /setDistanceCutoff/.test(error.message);
+    }
+  })).toBe(true);
+  await page.locator('#host [data-control="measure-title"]').fill('Raw SNP distances');
+  await page.locator('#host [data-control="measure-title"]').dispatchEvent('change');
 
   for (const [format, signature] of [
     ['svg', '<svg'],
@@ -114,6 +137,10 @@ test('built UMD is a standalone classic-script browser distribution', async ({ p
       expect(file.subarray(0, signature.length)).toEqual(signature);
     } else {
       expect(file.toString()).toContain(signature);
+    }
+    if (format === 'svg') {
+      expect(file.toString()).toContain('Raw SNP distances');
+      expect(file.toString()).toContain('SNPs');
     }
   }
   expect(pageErrors).toEqual([]);

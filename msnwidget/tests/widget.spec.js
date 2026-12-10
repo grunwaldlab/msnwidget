@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { gzipSync, strToU8, zipSync } from 'fflate';
+import { readFile } from 'node:fs/promises';
 
 const readStats = page => page.evaluate(() => window.networkWidget.getState().stats);
 
@@ -160,8 +161,8 @@ test('switching toolbar tabs does not restart the settled force layout', async (
   expect(await readPositions()).toEqual(before);
 });
 
-test('edge legend presents inverse similarity values with unchanged line styling', async ({ page }) => {
-  const legend = page.locator('.msnw-legends svg[aria-label="Edge similarity and branch darkness"]');
+test('edge legend presents selected difference-proportion values and normalized branch styling', async ({ page }) => {
+  const legend = page.locator('.msnw-legends svg[aria-label="Difference proportion (proportion)"]');
   await expect(legend).toHaveCount(1);
   const [minimum, maximum] = await page.evaluate(() => {
     const graph = window.networkWidget.getGraph();
@@ -169,19 +170,23 @@ test('edge legend presents inverse similarity values with unchanged line styling
     return [Math.min(...weights), Math.max(...weights)];
   });
   const values = await legend.evaluate(svg => [...svg.querySelectorAll('text')].slice(-2).map(item => item.textContent));
-  expect(values).toEqual([(1 - maximum).toFixed(3), (1 - minimum).toFixed(3)]);
+  expect(values).toEqual([String(Number(minimum.toPrecision(3))), String(Number(maximum.toPrecision(3)))]);
+  await expect(legend.locator('text').first()).toContainText('(proportion)');
   const lines = await legend.evaluate(svg => [...svg.querySelectorAll('line')].map(line => ({
     stroke: line.getAttribute('stroke'), width: Number(line.getAttribute('stroke-width')),
   })));
-  expect(lines[0].width).toBeCloseTo(1 + minimum * 3);
-  expect(lines.at(-1).width).toBeCloseTo(1 + maximum * 3);
+  expect(lines[0].width).toBe(4);
+  expect(lines.at(-1).width).toBe(1);
   expect(lines[0].stroke).not.toBe(lines.at(-1).stroke);
 });
 
-test('edge labels display similarity values at line midpoints', async ({ page }) => {
-  const edges = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => Number(line.querySelector('title').textContent.replace('Similarity: ', ''))));
+test('edge labels display selected difference proportions at line midpoints', async ({ page }) => {
+  const edges = await page.evaluate(() => {
+    const graph = window.networkWidget.getGraph();
+    return graph.edges().map(edge => graph.getEdgeAttribute(edge, 'weight'));
+  });
   const labels = await page.locator('.msnw-edge-label').allTextContents();
-  expect(labels).toEqual(edges.map(similarity => similarity.toFixed(3)));
+  expect(labels).toEqual(edges.map(value => String(Number(value.toPrecision(3)))));
   await expect(page.locator('.msnw-edge-label')).toHaveCount(edges.length);
   const labelStyle = await page.locator('.msnw-edge-label').first().evaluate(element => ({
     fontSize: getComputedStyle(element).fontSize,
@@ -191,14 +196,104 @@ test('edge labels display similarity values at line midpoints', async ({ page })
   expect(labelStyle).toEqual({ fontSize: '8px', pointerEvents: 'none', ariaHidden: 'true' });
 });
 
-test('automatic mutation differences render as edge hash marks', async ({ page }) => {
+test('FASTA and VCF share true count and proportion measure controls', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'sequence-measure-widget';
+    document.body.append(host);
+    const fasta = '>s0\nCNNANACC\n>s1\nNCANCNCN\n>s2\nAAANNNNN\n>s3\nAACNNCNA';
+    window.sequenceMeasureWidget = msnWidget(host, { fasta });
+    await window.sequenceMeasureWidget.ready;
+  });
+  const widget = page.locator('#sequence-measure-widget');
+  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('proportion');
+  await expect(widget.locator('[data-control="measure-title"]')).toBeVisible();
+  await expect(widget.locator('fieldset')).toHaveCount(0);
+  await expect(widget.getByText(/Count compares differing called bases/)).toHaveCount(0);
+  const proportionEdges = await page.evaluate(() => {
+    const graph = window.sequenceMeasureWidget.getGraph();
+    return graph.edges().map(edge => {
+      const [a, b] = graph.extremities(edge);
+      return [a, b].sort().join('-');
+    }).sort();
+  });
+  await widget.locator('[data-control="measure-mode"]').selectOption('count');
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
+  const countState = await page.evaluate(() => {
+    const widget = window.sequenceMeasureWidget;
+    const graph = widget.getGraph();
+    return {
+      weights: graph.edges().map(edge => graph.getEdgeAttribute(edge, 'weight')),
+      edges: graph.edges().map(edge => {
+        const [a, b] = graph.extremities(edge);
+        return [a, b].sort().join('-');
+      }).sort(),
+      threshold: widget.getState().threshold,
+    };
+  });
+  expect(countState.weights.every(Number.isInteger)).toBe(true);
+  expect(countState.threshold).toBeNull();
+  expect(countState.edges).not.toEqual(proportionEdges);
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toContainText('bases');
+  expect(await page.evaluate(() => {
+    try { window.sequenceMeasureWidget.setThreshold(0.9); return false; }
+    catch (error) { return /setDistanceCutoff/.test(error.message); }
+  })).toBe(true);
+
+  const vcf = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t1/1\t0/0\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/1\t0/1\t./.\n1\t3\t.\tG\tA\t.\tPASS\t.\tGT\t0/0\t0/0\t1/1';
+  await page.evaluate(async (text) => window.sequenceMeasureWidget.load({ vcf: text }), vcf);
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.kind)).toBe('variants');
+  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('proportion');
+  await widget.locator('[data-control="measure-mode"]').selectOption('count');
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Different genotype calls');
+  const vcfState = await page.evaluate(() => {
+    const widget = window.sequenceMeasureWidget;
+    const graph = widget.getGraph();
+    return {
+      weights: graph.edges().map(edge => graph.getEdgeAttribute(edge, 'weight')),
+      measure: widget.getState().stats.measure,
+    };
+  });
+  expect(vcfState.weights.every(Number.isInteger)).toBe(true);
+  expect(vcfState.measure.unit).toBe('genotype calls');
+});
+
+test('count-mode branch lengths stay bounded and decimal labels use three significant digits', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'branch-scale-widget';
+    document.body.append(host);
+    window.branchScaleWidget = msnWidget(host, { fasta: '>a\nAAAAAAAA\n>b\nCCCCCCCC' }, {
+      measure: { mode: 'count', title: 'Different bases', unit: 'bases' },
+    });
+    await window.branchScaleWidget.ready;
+    window.branchScaleWidget.setDistanceCutoff(0.123456);
+  });
+  const widget = page.locator('#branch-scale-widget');
+  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('count');
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0.123 bases');
+  const line = widget.locator('.msnw-canvas line:has(> title)').first();
+  await expect(line).toBeVisible();
+  await expect.poll(async () => line.evaluate(element => {
+    const x = Number(element.getAttribute('x2')) - Number(element.getAttribute('x1'));
+    const y = Number(element.getAttribute('y2')) - Number(element.getAttribute('y1'));
+    return Math.hypot(x, y);
+  })).toBeLessThan(200);
+  await page.evaluate(() => window.branchScaleWidget.setDistanceCutoff(0.000123456));
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0.000123 bases');
+});
+
+test('haplotype difference counts remain separate annotations beside selected measure labels', async ({ page }) => {
   await page.locator('[data-network-tab="haplotype"]').click();
   const edgeData = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => ({
-    count: Number(line.querySelector('title').textContent.replace('Differentiating mutations: ', '')),
+    title: line.querySelector('title').textContent,
   })));
   const hashCount = await page.locator('.msnw-edge-hashes line').count();
   expect(hashCount).toBeLessThanOrEqual(edgeData.length * 10);
-  expect((await page.locator('.msnw-edge-label').allTextContents()).some((label) => Number(label) > 10)).toBe(true);
+  expect(edgeData.some(({ title }) => title.includes('differing bases:'))).toBe(true);
 });
 
 test('samples-per-node legend scales with zoom and remains vertically stacked', async ({ page }) => {
@@ -250,7 +345,7 @@ test('samples-per-node legend scales with zoom and remains vertically stacked', 
   expect(scale).toBeGreaterThan(0);
   const stacked = await page.evaluate(() => {
     const size = document.querySelector('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]').getBoundingClientRect();
-    const edge = document.querySelector('.msnw-legends svg[aria-label="Edge similarity and branch darkness"]').getBoundingClientRect();
+    const edge = document.querySelector('.msnw-legends svg[aria-label="Difference proportion (proportion)"]').getBoundingClientRect();
     return edge.top >= size.bottom;
   });
   expect(stacked).toBe(true);
@@ -380,11 +475,149 @@ test('similarity matrix uploads infer their type from the diagonal', async ({ pa
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
   const weight = await page.evaluate(() => window.networkWidget.getGraph().getEdgeAttribute(window.networkWidget.getGraph().edges()[0], 'weight'));
   expect(weight).toBeCloseTo(0.2);
+  await expect(page.locator('[data-control="measure-mode"]')).toHaveValue('similarity');
+  await expect(page.locator('[data-value="distance-cutoff"]')).toHaveText('1');
+  const originalCutoff = await page.evaluate(() => window.networkWidget.getState().distanceCutoff);
+  await page.locator('[data-control="measure-mode"]').selectOption('distance');
+  await expect(page.locator('[data-control="measure-mode"]')).toHaveValue('distance');
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getGraph().getEdgeAttribute(window.networkWidget.getGraph().edges()[0], 'weight'))).toBeCloseTo(weight);
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().distanceCutoff)).toBeCloseTo(originalCutoff);
+  await page.locator('[data-control="measure-mode"]').selectOption('similarity');
+  await expect(page.locator('[data-control="measure-mode"]')).toHaveValue('similarity');
+  await page.evaluate(() => window.networkWidget.setThreshold(0.9));
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().distanceCutoff)).toBeCloseTo(0.1);
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().threshold)).toBeCloseTo(0.9);
   await page.evaluate(() => window.networkWidget.setMode('haplotype'));
   await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('haplotype');
   await expect(page.locator('[data-control="median-epsilon"]')).toBeDisabled();
   await page.evaluate(() => window.networkWidget.setMode('mlg'));
   await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('mlg');
+});
+
+test('matrix values stay in their units and edge-measure edits remain dataset-scoped', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'matrix-measure-widget';
+    host.style.width = '900px';
+    host.style.height = '700px';
+    document.body.append(host);
+    window.originalMatrixForWidgetTest = {
+      ids: ['a', 'b', 'c'],
+      matrix: [[0, 4, 8], [4, 0, 6], [8, 6, 0]],
+      type: 'distance',
+      title: 'SNP differences',
+      unit: 'SNPs',
+    };
+    window.matrixMeasureWidget = msnWidget(host, [
+      {
+        name: 'Counts',
+        distanceMatrix: window.originalMatrixForWidgetTest,
+      },
+      {
+        name: 'Similarity',
+        distanceMatrix: {
+          ids: ['x', 'y'],
+          matrix: [[1, 0.8], [0.8, 1]],
+          type: 'similarity',
+          title: 'Identity',
+          unit: 'score',
+        },
+      },
+    ]);
+    await window.matrixMeasureWidget.ready;
+  });
+  const widget = page.locator('#matrix-measure-widget');
+  await expect(widget.locator('[data-control="measure-mode"]')).toBeVisible();
+  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('distance');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('SNP differences');
+  await expect(widget.locator('[data-control="measure-unit"]')).toHaveValue('SNPs');
+  const initial = await page.evaluate(() => {
+    const graph = window.matrixMeasureWidget.getGraph();
+    return graph.edges().map((key) => graph.getEdgeAttribute(key, 'weight')).sort((a, b) => a - b);
+  });
+  expect(initial).toEqual([4, 6]);
+  await expect.poll(() => page.evaluate(() => window.matrixMeasureWidget.getState().threshold)).toBeNull();
+  expect(await page.evaluate(() => {
+    try {
+      window.matrixMeasureWidget.setThreshold(0.9);
+      return false;
+    } catch (error) {
+      return /setDistanceCutoff/.test(error.message);
+    }
+  })).toBe(true);
+  await expect(widget.locator('.msnw-edge-label')).toHaveText(['4', '6']);
+  await expect(widget.locator('.msnw-legends svg[aria-label="Edge distance: SNP differences (SNPs)"]')).toHaveCount(1);
+  await expect(widget.locator('.msnw-legends svg[aria-label="Edge distance: SNP differences (SNPs)"] text').first()).toContainText('(SNPs)');
+  await expect(widget.locator('.msnw-legends svg[aria-label="Edge distance: SNP differences (SNPs)"] text').last()).toHaveText('6');
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0 SNPs');
+
+  await widget.locator('[data-control="distance-cutoff"]').evaluate((input) => {
+    input.value = '5';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(() => page.evaluate(() => window.matrixMeasureWidget.getState().distanceCutoff)).toBe(5);
+  await widget.locator('[data-control="measure-title"]').fill('Genetic distance');
+  await widget.locator('[data-control="measure-title"]').dispatchEvent('change');
+  await expect(widget.locator('.msnw-legends svg[aria-label="Edge distance: Genetic distance (SNPs)"]')).toHaveCount(1);
+  expect(await page.evaluate(() => window.matrixMeasureWidget.getGraph().edges().map((key) => window.matrixMeasureWidget.getGraph().getEdgeAttribute(key, 'weight')).sort((a, b) => a - b))).toEqual([4, 6]);
+
+  await widget.locator('[data-control="dataset"]').selectOption('1');
+  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('similarity');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Identity');
+  await expect(widget.locator('[data-control="measure-unit"]')).toHaveValue('score');
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('1 score');
+  await widget.locator('[data-control="measure-title"]').fill('Pairwise identity');
+  await widget.locator('[data-control="measure-title"]').dispatchEvent('change');
+
+  await widget.locator('[data-control="dataset"]').selectOption('0');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Genetic distance');
+  await expect(widget.locator('[data-control="measure-unit"]')).toHaveValue('SNPs');
+  await expect.poll(() => page.evaluate(() => window.matrixMeasureWidget.getState().distanceCutoff)).toBe(5);
+  await expect.poll(() => page.evaluate(() => window.matrixMeasureWidget.getState().stats.measure.title)).toBe('Genetic distance');
+  expect(await page.evaluate(() => window.originalMatrixForWidgetTest.title)).toBe('SNP differences');
+  expect(await page.evaluate(() => window.originalMatrixForWidgetTest.matrix[0][1])).toBe(4);
+
+  await widget.locator('[data-control="export-format"]').evaluate((select) => { select.value = 'svg'; });
+  await widget.locator('[data-tab="export"]').click();
+  const downloadPromise = page.waitForEvent('download');
+  await widget.locator('[data-action="export"]').click();
+  const download = await downloadPromise;
+  const content = await readFile(await download.path(), 'utf8');
+  expect(content).toContain('Genetic distance');
+  expect(content).toContain('SNPs');
+});
+
+test('heterogeneous combined matrices disable the shared cutoff and identify mixed measures', async ({ page }) => {
+  await page.evaluate(async () => {
+    const { msnWidget } = await import('/src/index.js');
+    const host = document.createElement('div');
+    host.id = 'mixed-measure-widget';
+    host.style.width = '900px';
+    host.style.height = '700px';
+    document.body.append(host);
+    window.mixedMeasureWidget = msnWidget(host, {
+      datasets: [
+        { distanceMatrix: { ids: ['a', 'b'], matrix: [[0, 1], [1, 0]], title: 'SNP differences', unit: 'SNPs' } },
+        { distanceMatrix: { ids: ['x', 'y'], matrix: [[0, 9], [9, 0]], title: 'Geographic distance', unit: 'km' } },
+      ],
+    });
+    await window.mixedMeasureWidget.ready;
+  });
+  const widget = page.locator('#mixed-measure-widget');
+  await expect(widget.locator('[data-control="distance-cutoff"]')).toBeDisabled();
+  await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('Not comparable');
+  await expect(widget.locator('.msnw-legends svg[aria-label="Mixed distance measures; colors scaled independently per component"]')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => window.mixedMeasureWidget.getState().stats.measure.mixed)).toBe(true);
+  expect(await page.evaluate(() => window.mixedMeasureWidget.getGraph().size)).toBe(2);
+  expect(await page.evaluate(() => {
+    try {
+      window.mixedMeasureWidget.setDistanceCutoff(5);
+      return false;
+    } catch (error) {
+      return /mixed measures/.test(error.message);
+    }
+  })).toBe(true);
 });
 
 test('Prim construction is deterministic', async ({ page }) => {
@@ -416,7 +649,9 @@ test('mobile viewport and independent widget lifecycle', async ({ page }) => {
   expect(initialBounds.right).toBeLessThanOrEqual(initialBounds.viewportWidth);
   expect(initialBounds.bottom).toBeLessThanOrEqual(initialBounds.viewportHeight);
   await page.setViewportSize({ width: 375, height: 480 });
-  await expect.poll(() => page.locator('.msnw-canvas').getAttribute('height')).not.toBeNull();
+  await expect.poll(() => page.locator('.msnw').evaluate(element => {
+    return Math.abs(Number(element.querySelector('.msnw-canvas').getAttribute('height')) - element.querySelector('.msnw-plot').getBoundingClientRect().height);
+  })).toBeLessThan(1);
   const shortViewport = await page.locator('.msnw').evaluate(element => ({
     widgetBottom: element.getBoundingClientRect().bottom,
     plotHeight: element.querySelector('.msnw-plot').getBoundingClientRect().height,
@@ -551,11 +786,30 @@ test('cluster boundaries drag all members and allow Shift-lasso from their inter
 test('self-contained synchronous bundle runs from a file URL', async ({ page }) => {
   await page.goto(new URL('../offline-demo.html', import.meta.url).href);
   await page.evaluate(() => window.offlineWidget.ready);
-  const state = await page.evaluate(() => window.offlineWidget.getState());
+  let state = await page.evaluate(() => window.offlineWidget.getState());
   expect(state.stats.samples).toBe(4);
   expect(state.stats.kind).toBe('alignment');
   await expect(page.locator('.msnw')).toBeVisible();
+  await page.evaluate(() => window.offlineWidget.load(
+    { fasta: '>a\nAAAAAAAA\n>b\nAAAAAAAT\n>c\nAAAATAAT' },
+    { measure: { mode: 'count', title: 'Different bases', unit: 'bases' } },
+  ));
+  await expect.poll(() => page.evaluate(() => window.offlineWidget.getState().stats.measure.mode)).toBe('count');
+  state = await page.evaluate(() => {
+    const graph = window.offlineWidget.getGraph();
+    return {
+      weights: graph.edges().map(edge => graph.getEdgeAttribute(edge, 'weight')),
+      measure: window.offlineWidget.getState().stats.measure,
+    };
+  });
+  expect(state.weights.every(Number.isInteger)).toBe(true);
+  expect(state.measure.unit).toBe('bases');
   await page.locator('[data-tab="export"]').click();
+  const svgDownload = page.waitForEvent('download');
+  await page.locator('[data-control="export-format"]').selectOption('svg');
+  await page.locator('[data-action="export"]').click();
+  const svgPath = await (await svgDownload).path();
+  expect(await readFile(svgPath, 'utf8')).toContain('Different bases');
   const download = page.waitForEvent('download');
   await page.locator('[data-control="export-format"]').selectOption('pdf');
   await page.locator('[data-action="export"]').click();

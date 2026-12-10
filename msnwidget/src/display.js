@@ -1,5 +1,5 @@
 import Graph from "graphology";
-import { clusterByThreshold, collapseToClusterGraph, expandToSampleGraph, graphologyToD3 } from "./network.js";
+import { clusterByDistanceCutoff, collapseToClusterGraph, expandToSampleGraph, graphologyToD3 } from "./network.js";
 
 export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpanded, overrides }) {
   const expanded = expandToSampleGraph(graph);
@@ -8,7 +8,7 @@ export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpand
       expanded.dropNode(id);
     }
   });
-  const clusters = clusterByThreshold(expanded, 1 - distanceCutoff);
+  const clusters = clusterByDistanceCutoff(expanded, distanceCutoff);
   const collapsed = collapseToClusterGraph(expanded, clusters);
   const expansion = overrides ?? new Map();
   const isExpanded = (id) => {

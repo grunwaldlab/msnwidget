@@ -156,41 +156,63 @@ export function parseDistanceMatrix(input) {
   if (!Array.isArray(data.matrix) || data.matrix.length !== n || data.matrix.some((row) => !Array.isArray(row) || row.length !== n)) {
     throw new Error("Distance matrix must be square and match the IDs.");
   }
-  // check diagnonal values to determine if the matrix is a dissimilarity or similarity matrix
-  let matrixType = null;
-  if (data.matrix.every((row, index) => row[index] === 0)) {
-    matrixType = "dissimilarity";
-  } else if (data.matrix.every((row, index) => row[index] === 1)) {
-    matrixType = "similarity";
-  }
-  if (!matrixType) {
+  const diagonalType = data.matrix.every((row, index) => row[index] === 0)
+    ? "distance"
+    : data.matrix.every((row, index) => row[index] === 1)
+      ? "similarity"
+      : null;
+  const matrixType = data.type ?? diagonalType;
+  if (!diagonalType) {
     throw new Error("Matrix diagonal must contain only zeros (dissimilarity) or only ones (similarity).");
   }
-  const integerDissimilarity = matrixType === "dissimilarity" && data.matrix.every((row) => row.every((value) => Number.isInteger(value)));
-  const rawValues = data.matrix.flat();
-  const maximum = Math.max(0, ...rawValues);
-  const scale = integerDissimilarity ? Math.max(1, maximum) : 1;
+  if (!["distance", "similarity"].includes(matrixType)) {
+    throw new Error('Matrix type must be "distance" or "similarity".');
+  }
+  if (matrixType !== diagonalType) {
+    throw new Error(`Matrix type "${matrixType}" does not match its ${diagonalType} diagonal.`);
+  }
+  if (data.title !== undefined && typeof data.title !== "string") {
+    throw new Error("Matrix title must be text.");
+  }
+  if (data.unit !== undefined && typeof data.unit !== "string") {
+    throw new Error("Matrix unit must be text.");
+  }
+  const title = data.title?.trim() ?? "";
+  const unit = data.unit?.trim() ?? "";
+  if (title.length > 120 || /[\u0000-\u001f\u007f]/.test(title)) {
+    throw new Error("Matrix title must be plain text of at most 120 characters.");
+  }
+  if (unit.length > 40 || /[\u0000-\u001f\u007f]/.test(unit)) {
+    throw new Error("Matrix unit must be plain text of at most 40 characters.");
+  }
   const matrix = new Float64Array(n * n);
-  const mutationMatrix = integerDissimilarity ? new Float64Array(n * n) : null;
   for (let i = 0; i < n; i++) {
     matrix[i * n + i] = 0;
     for (let j = i + 1; j < n; j++) {
       const value = data.matrix[i][j];
-      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || (!integerDissimilarity && value > 1)) {
-        throw new Error(integerDissimilarity ? "Matrix values must be nonnegative numbers." : "Matrix values in the upper triangle must be numbers between 0 and 1.");
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || (matrixType === "similarity" && value > 1)) {
+        throw new Error(matrixType === "similarity"
+          ? "Similarity values in the upper triangle must be numbers between 0 and 1."
+          : "Distance values in the upper triangle must be finite nonnegative numbers.");
       }
-      let dissimilarity = value;
-      if (matrixType === "similarity") {
-        dissimilarity = 1 - value;
-      } else if (integerDissimilarity) {
-        mutationMatrix[i * n + j] = mutationMatrix[j * n + i] = value;
-        dissimilarity = value / scale;
-      }
-      matrix[i * n + j] = dissimilarity;
-      matrix[j * n + i] = dissimilarity;
+      const distance = matrixType === "similarity" ? 1 - value : value;
+      matrix[i * n + j] = distance;
+      matrix[j * n + i] = distance;
     }
   }
-  return { samples, matrix, mutationMatrix, kind: "matrix", matrixType: "dissimilarity", inputMatrixType: matrixType, matrixIsNormalized: true, matrixScale: scale, canShowMutationCounts: Boolean(mutationMatrix) };
+  return {
+    samples,
+    matrix,
+    kind: "matrix",
+    matrixType: "dissimilarity",
+    inputMatrixType: matrixType,
+    measure: {
+      type: matrixType,
+      title: title || (matrixType === "similarity" ? "Similarity" : "Distance"),
+      unit,
+    },
+    canShowMutationCounts: false,
+  };
 }
 
 function parseMetadataText(text) {
@@ -259,6 +281,17 @@ export function parseMetadata(text, { idColumn, sampleIds = [] } = {}) {
 }
 
 export function combineDistanceDatasets(datasets) {
+  for (const dataset of datasets) {
+    const n = dataset.samples?.length ?? 0;
+    if (!dataset.matrix || dataset.matrix.length !== n * n) {
+      throw new Error("Combined datasets require finite nonnegative distance matrices.");
+    }
+    for (const value of dataset.matrix) {
+      if (!Number.isFinite(value) || value < 0) {
+        throw new Error("Combined datasets require finite nonnegative distance matrices.");
+      }
+    }
+  }
   const sampleIdMaps = datasets.map((dataset, sourceIndex) => {
     const ids = new Map();
     for (const sample of dataset.samples) {
@@ -276,18 +309,40 @@ export function combineDistanceDatasets(datasets) {
     sourceIndex,
   })));
   const size = samples.length;
-  const matrix = new Float64Array(size * size).fill(1);
+  // Disconnected cross-source pairs have a harmless numeric placeholder in
+  // matrix and are represented explicitly by connectivityMatrix. This keeps
+  // the exported result safe to serialize (no Infinity -> JSON null coercion).
+  const matrix = new Float64Array(size * size);
+  const connectivityMatrix = new Uint8Array(size * size);
+  const hasDifferenceCounts = datasets.every((dataset) => dataset.differenceCountMatrix);
+  const hasMutationCounts = datasets.every((dataset) => dataset.mutationMatrix);
+  const differenceCountMatrix = hasDifferenceCounts ? new Float64Array(size * size) : null;
+  const mutationMatrix = hasMutationCounts ? new Float64Array(size * size) : null;
   let offset = 0;
   for (const dataset of datasets) {
     const count = dataset.samples.length;
     for (let row = 0; row < count; row++) {
       for (let column = 0; column < count; column++) {
-        matrix[(offset + row) * size + offset + column] = dataset.matrix[row * count + column];
+        const index = (offset + row) * size + offset + column;
+        matrix[index] = dataset.matrix[row * count + column];
+        connectivityMatrix[index] = 1;
+        if (differenceCountMatrix) differenceCountMatrix[index] = dataset.differenceCountMatrix[row * count + column];
+        if (mutationMatrix) mutationMatrix[index] = dataset.mutationMatrix[row * count + column];
       }
     }
     offset += count;
   }
-  return { samples, matrix, kind: "matrix", matrixType: "dissimilarity", combined: true, sampleIdMaps };
+  return {
+    samples,
+    matrix,
+    connectivityMatrix,
+    ...(differenceCountMatrix ? { differenceCountMatrix, canShowDifferenceCounts: true } : {}),
+    ...(mutationMatrix ? { mutationMatrix, canShowMutationCounts: true } : {}),
+    kind: "matrix",
+    matrixType: "dissimilarity",
+    combined: true,
+    sampleIdMaps,
+  };
 }
 
 function mergeMetadataRow(merged, row) {
