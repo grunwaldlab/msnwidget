@@ -2,25 +2,62 @@
 
 A browser-based implementation of the genomic MSN workflow, using Graphology for graph handling, D3 for visualization, `@gmod/vcf` for VCF parsing, and `fflate` for gzip/ZIP VCF input.
 
-## Run and Verify
+> **Publication status:** this package is not published on npm. The import examples below describe the intended npm interface; until publication, build and use the browser bundle from this repository as shown under [Build and verify](#build-and-verify).
+
+The intended documentation URL is [grunwaldlab.github.io/msnwidget](https://grunwaldlab.github.io/msnwidget/); the site will be live after these changes reach `main` and the Pages workflow deploys successfully. For the concise repository landing page, see the [root README](../README.md).
+
+## Build and verify
 
 Run commands from this directory (`msnwidget/`):
 
 ```sh
 npm ci
-npm run dev
+npm run build:lib
 npm test
 npx playwright install chromium
 npm run test:browser
-npm run build
-npm run build:lib
 ```
 
-Run these commands from this directory (`msnwidget/`). `build` produces the development demo in `dist/`. `build:lib` produces self-contained browser distributions and one stylesheet in `dist-lib/`: `msnwidget.umd.min.js`, `msnwidget.iife.min.js`, `msnwidget.es.min.js`, and `msnwidget.css`. It also writes `msnwidget.umd.min.cjs`, an identical UMD file with a CommonJS extension for Node's `require()` entry. The UMD and IIFE bundle their runtime dependencies, including PDF export support; they do not need separately loaded JavaScript libraries or chunks. The CSS must be included separately. The UMD exposes `window.msnwidget.msnWidget` when loaded with a classic `<script>` tag. The ES module is also bundled without runtime JS dependencies. `build-info.json` records source/tool versions and SHA-256 hashes, and `THIRD_PARTY_LICENSES.md` carries bundled dependency notices.
+`build:lib` produces self-contained browser distributions and one stylesheet in `dist-lib/`: `msnwidget.umd.min.js`, `msnwidget.iife.min.js`, `msnwidget.es.min.js`, and `msnwidget.css`. It also writes `msnwidget.umd.min.cjs`, an identical UMD file with a CommonJS extension for Node's `require()` entry. The UMD and IIFE bundle runtime dependencies, including PDF export support; the CSS must be included separately. The classic-script UMD exposes `window.msnwidget.msnWidget`. `build-info.json` records source/tool versions, and `THIRD_PARTY_LICENSES.md` carries bundled dependency notices.
 
 `offline-demo.html` uses the IIFE and stylesheet from `dist-lib/`; build them first with `npm run build:lib`, then open the demo with `file://`. A built-artifact browser smoke test can be run alone with `npm run test:umd`; `npm run test:browser` runs the complete browser suite, including that smoke test.
 
+To preview the docs locally, run `npm run docs:dev`; this prepares the built widget assets before starting VitePress. `npm run docs:build` builds the site in `docs/.vitepress/dist`, and `npm run docs:preview` serves that build.
+
+## Embed the local browser build
+
+Until an npm release is available, clone the repository and build its browser bundle:
+
+```sh
+git clone https://github.com/grunwaldlab/msnwidget.git
+cd msnwidget/msnwidget
+npm ci
+npm run build:lib
+```
+
+Copy `dist-lib/msnwidget.iife.min.js` and `dist-lib/msnwidget.css` to a location served by your web application, then load both files. For a local `file://` example, open `offline-demo.html` after building.
+
+```html
+<link rel="stylesheet" href="./vendor/msnwidget.css">
+<div id="network" style="width:100%;height:70vh"></div>
+<script src="./vendor/msnwidget.iife.min.js"></script>
+<script>
+  const widget = window.msnwidget.msnWidget("#network", {
+    name: "Aligned samples",
+    fasta: ">sample_a\nACGT\n>sample_b\nACGA\n>sample_c\nACGA",
+    metadata: [
+      { id: "sample_a", population: "North" },
+      { id: "sample_b", population: "South" },
+      { id: "sample_c", population: "North" }
+    ]
+  });
+  widget.ready.catch((error) => console.error("Could not load network:", error));
+</script>
+```
+
 ## Embedding
+
+The following npm imports document the package API for a future release and are not installable until publication:
 
 ```js
 import { msnWidget } from "msnwidget";
