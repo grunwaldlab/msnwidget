@@ -29,11 +29,11 @@ export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpand
     if (isExpanded(id)) {
       attrs.members.forEach((member) => {
         const memberAttrs = expanded.getNodeAttributes(member);
-        mixed.addNode(member, { ...memberAttrs, id: member, clusterId: id, displayKind: memberAttrs.synthetic ? "median" : "sample" });
+        mixed.addNode(member, { ...memberAttrs, id: member, clusterId: id, displayKind: "sample" });
       });
     } else {
       const displayId = nodeId(id, attrs);
-      let displayKind = attrs.synthetic ? "median" : "sample";
+      let displayKind = "sample";
       if (attrs.members.length > 1) {
         displayKind = "cluster";
       }

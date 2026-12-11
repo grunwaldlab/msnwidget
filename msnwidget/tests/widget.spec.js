@@ -16,7 +16,7 @@ test('empty widgets reveal controls as data and metadata become available', asyn
   await expect(widget.locator('.msnw-floating')).toBeHidden();
   await expect(widget.locator('[data-tab="data"]')).toBeEnabled();
   await expect(widget.locator('[data-tab="controls"]')).toBeDisabled();
-  await expect(widget.locator('[data-tab="labels"]')).toBeDisabled();
+  await expect(widget.locator('[data-tab="network"]')).toBeDisabled();
   await expect(widget.locator('[data-tab="export"]')).toBeDisabled();
   await expect(widget.locator('[data-panel="data"] label:visible')).toHaveCount(2);
   await expect(widget.locator('[data-control="dataset"]')).toBeDisabled();
@@ -155,7 +155,7 @@ test('switching toolbar tabs does not restart the settled force layout', async (
   const readPositions = () => page.locator('.msnw-node').evaluateAll(nodes => nodes.map(node => node.getAttribute('transform')));
   const before = await readPositions();
   await page.locator('[data-tab="controls"]').click();
-  await page.locator('[data-tab="labels"]').click();
+  await page.locator('[data-tab="network"]').click();
   await page.waitForTimeout(120);
   expect(await readPositions()).toEqual(before);
 });
@@ -187,13 +187,15 @@ test('edge labels display similarity values at line midpoints', async ({ page })
 });
 
 test('automatic mutation differences render as edge hash marks', async ({ page }) => {
-  await page.locator('[data-network-tab="haplotype"]').click();
+  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-control="edge-display"]').selectOption('mutations');
   const edgeData = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => ({
     count: Number(line.querySelector('title').textContent.replace('Differentiating mutations: ', '')),
   })));
   const hashCount = await page.locator('.msnw-edge-hashes line').count();
   expect(hashCount).toBeLessThanOrEqual(edgeData.length * 10);
   expect((await page.locator('.msnw-edge-label').allTextContents()).some((label) => Number(label) > 10)).toBe(true);
+  await expect(page.locator('.msnw-legends svg[aria-label="Mutation differences shown as hash marks"]')).toHaveCount(1);
 });
 
 test('samples-per-node legend scales with zoom and remains vertically stacked', async ({ page }) => {
@@ -322,7 +324,7 @@ test('group selection recomputes an MSN from group members and color scales use 
       ],
     });
   });
-  await page.locator('[data-tab="labels"]').click();
+  await page.locator('[data-tab="network"]').click();
   await page.locator('[data-control="group-by"]').selectOption('group');
   await page.locator('[data-control="group-value"]').selectOption({ label: 'A' });
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
@@ -369,11 +371,6 @@ test('similarity matrix uploads infer their type from the diagonal', async ({ pa
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
   const weight = await page.evaluate(() => window.networkWidget.getGraph().getEdgeAttribute(window.networkWidget.getGraph().edges()[0], 'weight'));
   expect(weight).toBeCloseTo(0.2);
-  await page.evaluate(() => window.networkWidget.setMode('haplotype'));
-  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('haplotype');
-  await expect(page.locator('[data-control="median-epsilon"]')).toBeDisabled();
-  await page.evaluate(() => window.networkWidget.setMode('mlg'));
-  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkMode)).toBe('mlg');
 });
 
 test('Prim construction is deterministic', async ({ page }) => {
@@ -442,7 +439,7 @@ test('metadata stays with its dataset across sequential loads', async ({ page })
   await page.evaluate(() => window.networkWidget.load(window.datasetWithMetadata));
   await expect(page.locator('[data-control="metadata-table"] option')).toHaveCount(3);
   await expect(page.locator('[data-control="metadata-table"]')).toHaveValue('1');
-  await page.locator('[data-tab="labels"]').click();
+  await page.locator('[data-tab="network"]').click();
   await expect(page.locator('[data-control="group-by"]')).toContainText('year');
   await expect(page.locator('[data-control="group-by"]')).not.toContainText('population');
 });
@@ -464,7 +461,7 @@ test('metadata ID-column dropdown chooses among configured candidates', async ({
   await expect(idColumn.locator('option')).toHaveCount(2);
   await expect(idColumn).toHaveValue('sample_id');
   expect(await page.evaluate(() => window.idColumnWidget.getGraph().getNodeAttribute('a', 'records')[0].population)).toBe('North');
-  await widget.locator('[data-tab="labels"]').click();
+  await widget.locator('[data-tab="network"]').click();
   const colorOptions = await widget.locator('[data-control="color"] option').allTextContents();
   expect(colorOptions).toContain('population');
   expect(colorOptions).not.toContain('color_by');
@@ -591,15 +588,16 @@ test('lasso selects enclosed nodes and graph snapshots do not mutate widget meta
   expect(population).toBe('Coastal');
 });
 
-test('network tabs switch representations and keep hidden recalculation MSN-only', async ({ page }) => {
-  await expect(page.locator('[data-network-tab="mlg"]')).toHaveAttribute('aria-selected', 'true');
+test('unified network controls expose add-back and mode-independent labels', async ({ page }) => {
   await expect(page.locator('[data-control="export-format"] option[value="json"]')).toHaveCount(0);
-  await page.locator('[data-network-tab="haplotype"]').click();
-  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkType)).toBe('haplotype');
-  await expect(page.locator('[data-action="recalculate-hidden"]')).toBeHidden();
-  await expect(page.locator('[data-control="median-epsilon"]')).toBeVisible();
-  await expect(page.locator('[data-control="distance-cutoff"]')).toBeVisible();
-  await page.locator('[data-network-tab="mlg"]').click();
-  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().networkType)).toBe('mlg');
+  await expect(page.locator('[data-control="include-ties"]')).toBeVisible();
+  await expect(page.locator('[data-control="include-reticulations"]')).toBeVisible();
+  await expect(page.locator('[data-control="tau"]')).toBeDisabled();
   await expect(page.locator('[data-action="recalculate-hidden"]')).toBeVisible();
+  await page.locator('[data-control="include-ties"]').check();
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().includeTies)).toBe(true);
+  await expect(page.locator('[data-control="tau"]')).toBeDisabled();
+  await page.locator('[data-control="include-reticulations"]').check();
+  await expect(page.locator('[data-control="tau"]')).toBeEnabled();
+  await expect.poll(() => page.evaluate(() => window.networkWidget.getState().includeReticulations)).toBe(true);
 });

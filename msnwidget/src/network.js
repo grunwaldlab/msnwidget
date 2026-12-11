@@ -98,6 +98,7 @@ export function distancePacked(a, b) {
   return mismatches / compared;
 }
 
+// remove this and just use buildDistanceDetails()
 export function buildDistanceMatrix(samples, metric = "bitwise") {
   return buildDistanceDetails(samples, metric).matrix;
 }
@@ -186,148 +187,6 @@ export function graphFromDistanceMatrix(samples, matrix, { maxWeight = 1, mutati
   return graph;
 }
 
-function medianProfiles(profiles, isAlignment, limit = 64) {
-  const length = profiles[0].length;
-  const choices = [];
-  for (let index = 0; index < length; index++) {
-    const counts = new Map();
-    profiles.forEach((profile) => {
-      const value = profile[index];
-      if (value != null && (!isAlignment || !MISSING.test(value))) {
-        counts.set(value, (counts.get(value) ?? 0) + 1);
-      }
-    });
-    const ranked = [...counts].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
-    choices.push(ranked.length ? ranked.filter(([, count]) => count === ranked[0][1]).map(([value]) => value) : [null]);
-  }
-  const profilesOut = [[]];
-  for (const states of choices) {
-    const next = [];
-    for (const profile of profilesOut) {
-      for (const state of states) {
-        next.push([...profile, state]);
-        if (next.length >= limit) {
-          break;
-        }
-      }
-      if (next.length >= limit) {
-        break;
-      }
-    }
-    profilesOut.splice(0, profilesOut.length, ...next);
-  }
-  return profilesOut;
-}
-
-function buildEpsilonNetwork(samples, matrix, mutationMatrix, epsilon) {
-  const { mst } = computeMSNFromDistanceMatrix(samples, matrix, { mutationMatrix });
-  const network = new Graph({ type: "undirected" });
-  mst.forEachNode((id, attrs) => network.addNode(id, { ...attrs }));
-  mst.forEachEdge((key, attrs, source, target) => network.addUndirectedEdgeWithKey(key, source, target, { ...attrs }));
-
-  const adjacency = new Map(mst.nodes().map((id) => [id, []]));
-  mst.forEachEdge((key, attrs, source, target) => {
-    adjacency.get(source).push({ id: target, weight: attrs.weight });
-    adjacency.get(target).push({ id: source, weight: attrs.weight });
-  });
-  const pathMaximum = (source, target) => {
-    const queue = [[source, -Infinity]], visited = new Set([source]);
-    while (queue.length) {
-      const [current, maximum] = queue.shift();
-      if (current === target) {
-        return maximum;
-      }
-      for (const next of adjacency.get(current) ?? []) {
-        if (!visited.has(next.id)) {
-          visited.add(next.id);
-          queue.push([next.id, Math.max(maximum, next.weight)]);
-        }
-      }
-    }
-    return null;
-  };
-  const ids = samples.map((sample) => sample.id);
-  for (let i = 0; i < ids.length - 1; i++) {
-    for (let j = i + 1; j < ids.length; j++) {
-      const source = ids[i], target = ids[j];
-      if (network.hasEdge(source, target)) {
-        continue;
-      }
-      const weight = matrix[i * ids.length + j];
-      if (!Number.isFinite(weight) || weight >= 1) {
-        continue;
-      }
-      const maximum = pathMaximum(source, target);
-      if (maximum === null || weight > maximum + epsilon + 1e-12) {
-        continue;
-      }
-      const attributes = { weight, similarity: 1 - weight };
-      if (mutationMatrix) {
-        attributes.mutationCount = mutationMatrix[i * ids.length + j];
-      }
-      network.addUndirectedEdgeWithKey(`mjn:${pairKey(source, target)}`, source, target, attributes);
-    }
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    const leaves = [];
-    network.forEachNode((id, attrs) => {
-      if (attrs.synthetic && network.degree(id) < 2) {
-        leaves.push(id);
-      }
-    });
-    leaves.forEach((id) => network.dropNode(id));
-    changed = leaves.length > 0;
-  }
-  return network;
-}
-
-export function computeMedianJoiningNetwork(nodes, matrix, { mutationMatrix = null, epsilon = 0 } = {}) {
-  if (!nodes.length || !nodes.every((node) => node.profile)) {
-    return null;
-  }
-  const isAlignment = nodes[0].sequence !== undefined;
-  const observed = nodes.map((node) => ({ ...node, observed: true, synthetic: false }));
-  const observedSignatures = new Set(nodes.map((node) => JSON.stringify(node.profile)));
-  const candidates = new Map();
-  for (let first = 0; first < nodes.length - 2; first++) {
-    for (let second = first + 1; second < nodes.length - 1; second++) {
-      for (let third = second + 1; third < nodes.length; third++) {
-        for (const profile of medianProfiles([nodes[first].profile, nodes[second].profile, nodes[third].profile], isAlignment)) {
-          const signature = JSON.stringify(profile);
-          if (observedSignatures.has(signature) || candidates.has(signature)) {
-            continue;
-          }
-          candidates.set(signature, { profile, generatedFrom: [nodes[first].id, nodes[second].id, nodes[third].id] });
-        }
-      }
-    }
-  }
-  const medians = [...candidates.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([signature, candidate], index) => {
-    const { profile, generatedFrom } = candidate;
-    const profileSample = isAlignment ? { sequence: profile.map((value) => value ?? "N").join("") } : { variants: profile };
-    return {
-      ...profileSample,
-      id: `median:${index + 1}`,
-      sampleIds: [],
-      records: [],
-      frequency: 0,
-      missingRate: profile.filter((value) => value == null || (isAlignment && MISSING.test(value))).length / profile.length,
-      profile,
-      observed: false,
-      synthetic: true,
-      provenance: { generatedFrom },
-    };
-  });
-  if (!medians.length) {
-    return buildEpsilonNetwork(observed, matrix, mutationMatrix, Math.max(0, epsilon));
-  }
-  const augmented = [...observed, ...medians];
-  const details = buildDistanceDetails(augmented, isAlignment ? "bitwise" : "proportion");
-  return buildEpsilonNetwork(augmented, details.matrix, details.mutationMatrix, Math.max(0, epsilon));
-}
-
 function unionFind(nodes) {
   const parent = new Map(nodes.map((id) => [id, id]));
   function find(id) {
@@ -361,7 +220,7 @@ function createMST(nodeIds, nodeAttrs) {
   return mst;
 }
 
-function primFromAccessors(nodeIds, getWeight, getEdgeAttributes, { includeTies = false } = {}) {
+function primFromAccessors(nodeIds, getWeight, getEdgeAttributes) {
   const mst = createMST(nodeIds, getEdgeAttributes.node);
   if (nodeIds.length < 2) {
     return { mst };
@@ -376,17 +235,13 @@ function primFromAccessors(nodeIds, getWeight, getEdgeAttributes, { includeTies 
     while (true) {
       let minWeight = Infinity;
       let candidates = [];
+      // find the minimum weight edge connecting an included node to a remaining node
       for (const source of included)
         for (const target of remaining) {
           const weight = getWeight(source, target);
-          if (!Number.isFinite(weight) || weight < 0 || weight >= 1) {
-            continue;
-          }
           if (weight < minWeight) {
             minWeight = weight;
             candidates = [{ source, target, weight }];
-          } else if (includeTies && weight === minWeight) {
-            candidates.push({ source, target, weight });
           }
         }
       if (!candidates.length) {
@@ -395,11 +250,9 @@ function primFromAccessors(nodeIds, getWeight, getEdgeAttributes, { includeTies 
       candidates.sort((a, b) =>
         pairKey(a.source, a.target).localeCompare(pairKey(b.source, b.target)),
       );
-      let chosen = [candidates[0]];
-      if (includeTies) {
-        chosen = candidates;
-      }
-      for (const { source, target, weight } of chosen) {
+      // add the first candidate edge to the MST and mark the target node as included
+      for (const { source, target, weight } of [candidates[0]]) {
+        // avoid cycles
         if (!remaining.has(target)) {
           continue;
         }
@@ -413,7 +266,7 @@ function primFromAccessors(nodeIds, getWeight, getEdgeAttributes, { includeTies 
   return { mst };
 }
 
-export function computeMSNFromDistanceMatrix(samples, matrix, {includeTies = false, mutationMatrix = null } = {}) {
+export function computeMSNFromDistanceMatrix(samples, matrix, { mutationMatrix = null } = {}) {
   validateSamples(samples);
   validateDistanceMatrix(samples, matrix);
   const n = samples.length;
@@ -433,9 +286,80 @@ export function computeMSNFromDistanceMatrix(samples, matrix, {includeTies = fal
         }
         return attributes;
       },
-    },
-    { includeTies },
+     },
   );
+}
+
+function shortestWeightedPath(graph, source, target) {
+  const distances = new Map(graph.nodes().map((id) => [id, Infinity]));
+  const queue = [{ id: source, distance: 0 }];
+  distances.set(source, 0);
+  while (queue.length) {
+    queue.sort((a, b) => a.distance - b.distance);
+    const current = queue.shift();
+    if (current.id === target) {
+      return current.distance;
+    }
+    if (current.distance > distances.get(current.id)) {
+      continue;
+    }
+    for (const edge of graph.edges(current.id)) {
+      const neighbor = graph.opposite(current.id, edge);
+      const distance = current.distance + graph.getEdgeAttribute(edge, "weight");
+      if (distance < distances.get(neighbor)) {
+        distances.set(neighbor, distance);
+        queue.push({ id: neighbor, distance });
+      }
+    }
+  }
+  return null;
+}
+
+export function addReticulationEdges(baseGraph, samples, matrix, { includeTies = false, includeReticulations = false, tau = 0, mutationMatrix = null } = {}) {
+  const graph = new Graph({ type: "undirected" });
+  baseGraph.forEachNode((id, attrs) => graph.addNode(id, { ...attrs }));
+  baseGraph.forEachEdge((key, attrs, source, target) => graph.addUndirectedEdgeWithKey(key, source, target, { ...attrs }));
+  const ids = samples.map((sample) => sample.id);
+  const indexById = new Map(ids.map((id, index) => [id, index]));
+  const maxEdge = Math.max(0, ...baseGraph.edges().map((edge) => baseGraph.getEdgeAttribute(edge, "weight")));
+  const candidates = [];
+  for (let i = 0; i < ids.length - 1; i++) {
+    // enumerate all pairs of nodes that are absent from the base graph
+    for (let j = i + 1; j < ids.length; j++) {
+      if (graph.hasEdge(ids[i], ids[j])) {
+        continue;
+      }
+      const weight = matrix[i * ids.length + j];
+      const isExactTie = Math.abs(weight - maxEdge) < 1e-12;
+      if (Number.isFinite(weight) && weight >= 0 && weight < 1) {
+        candidates.push({ source: ids[i], target: ids[j], weight, i, j, isExactTie });
+      }
+    }
+  }
+  candidates.sort((a, b) => a.weight - b.weight || pairKey(a.source, a.target).localeCompare(pairKey(b.source, b.target)));
+  const addCandidate = (candidate, key = "reticulation") => {
+    const attributes = { weight: candidate.weight, similarity: 1 - candidate.weight };
+    if (mutationMatrix) {
+      attributes.mutationCount = mutationMatrix[indexById.get(candidate.source) * ids.length + indexById.get(candidate.target)];
+    }
+    graph.addUndirectedEdgeWithKey(`${key}:${pairKey(candidate.source, candidate.target)}`, candidate.source, candidate.target, attributes);
+  };
+  if (includeTies) {
+    candidates.filter((candidate) => candidate.isExactTie).forEach((candidate) => addCandidate(candidate, "tie"));
+  }
+  if (includeReticulations) {
+    for (const candidate of candidates) {
+      if (candidate.isExactTie || candidate.weight > maxEdge + tau) {
+        continue;
+      }
+      const currentPath = shortestWeightedPath(graph, candidate.source, candidate.target);
+      if (currentPath === null || currentPath - candidate.weight < candidate.weight - 1e-12) {
+        continue;
+      }
+      addCandidate(candidate);
+    }
+  }
+  return graph;
 }
 
 export function clusterByThreshold(mst, similarity = 0.95) {
@@ -446,7 +370,7 @@ export function clusterByThreshold(mst, similarity = 0.95) {
   const uf = unionFind(mst.nodes());
   // edges with weight <= 1 - similarity are considered connected
   forEachEdgeAttrs(mst, (attrs, source, target) => {
-    if (attrs.weight <= 1 - similarity + 1e-12) {
+    if (attrs.weight <= 1 - similarity) {
       uf.union(source, target);
     }
   });
@@ -537,7 +461,7 @@ export function collapseToClusterGraph(mst, clusterMap) {
     }
     const key = String(cluster);
     if (!groups.has(key)) {
-      groups.set(key, { members: [], sampleIds: [], records: [], frequency: 0, missingSum: 0, synthetic: false, observed: false, profiles: [], provenance: [] });
+      groups.set(key, { members: [], sampleIds: [], records: [], frequency: 0, missingSum: 0 });
     }
     const group = groups.get(key);
     const frequency = attrs.frequency ?? 1;
@@ -546,18 +470,10 @@ export function collapseToClusterGraph(mst, clusterMap) {
     group.records.push(...(attrs.records ?? []));
     group.frequency += frequency;
     group.missingSum += (attrs.missingRate ?? 0) * frequency;
-    group.synthetic ||= Boolean(attrs.synthetic);
-    group.observed ||= Boolean(attrs.observed);
-    if (attrs.profile) {
-      group.profiles.push(attrs.profile);
-    }
-    if (attrs.provenance) {
-      group.provenance.push(attrs.provenance);
-    }
   });
   for (const [id, group] of groups) {
     const { missingSum, ...attrs } = group;
-    collapsed.addNode(id, {...attrs, id, profile: group.profiles.length === 1 ? group.profiles[0] : undefined, provenance: group.provenance.length === 1 ? group.provenance[0] : group.provenance, size: group.members.length, missingRate: group.frequency ? missingSum / group.frequency : 0, summary: summarizeMetadata(group.records) });
+    collapsed.addNode(id, {...attrs, id, size: group.members.length, missingRate: group.frequency ? missingSum / group.frequency : 0, summary: summarizeMetadata(group.records) });
   }
   forEachEdgeAttrs(mst, (attrs, source, target) => {
     const a = String(clusterOf(source));
@@ -583,20 +499,6 @@ export function expandToSampleGraph(mst) {
   mst.forEachNode((id, attrs) => {
     const sampleIds = attrs.sampleIds ?? [id];
     const records = attrs.records ?? [];
-    if (attrs.synthetic || sampleIds.length === 0) {
-      expanded.addNode(id, {
-        ...attrs,
-        id,
-        sampleIds: [],
-        members: [id],
-        records: [],
-        frequency: 0,
-        size: 0,
-        displayKind: "median",
-      });
-      representatives.set(id, id);
-      return;
-    }
     sampleIds.forEach((sampleId, index) => {
       let sampleRecords = [{ id: sampleId }];
       if (records[index]) {
@@ -651,7 +553,7 @@ function countComponents(graph) {
   return new Set(graph.nodes().map((id) => uf.find(id))).size;
 }
 
-function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds, includeTies, medianEpsilon }) {
+function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds }) {
   const parts = dataset.datasets.map((part) => {
     validateSamples(part.samples);
     let matrix;
@@ -677,7 +579,7 @@ function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds, inclu
     combined.sampleIdMaps,
   );
   return {
-    ...buildNetwork(combined, { metric, metadata: combinedMetadata, sampleIds, includeTies, medianEpsilon }),
+    ...buildNetwork(combined, { metric, metadata: combinedMetadata, sampleIds }),
     metadata: combinedMetadata,
   };
 }
@@ -765,9 +667,9 @@ function buildGenotypeMatrix(dataset, kind, representatives, matrixIndexes, orig
   return matrix;
 }
 
-export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metadataText, sampleIds, includeTies = false, medianEpsilon = 0 } = {}) {
+export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metadataText, sampleIds } = {}) {
   if (Array.isArray(dataset.datasets)) {
-    return buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds, includeTies, medianEpsilon });
+    return buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds });
   }
   let { samples, kind, sourceFormat } = dataset;
   validateSamples(samples);
@@ -833,8 +735,7 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
     mutationMatrix = details.mutationMatrix;
     canShowMutationCounts = details.canShowMutationCounts;
   }
-  const { mst } = computeMSNFromDistanceMatrix(nodes, genotypeMatrix, { includeTies, mutationMatrix });
-  const medianGraph = null;
+  const { mst } = computeMSNFromDistanceMatrix(nodes, genotypeMatrix, { mutationMatrix });
   let variantSites;
   if (sourceFormat === "vcf") {
     variantSites = samples[0]?.variants.length;
@@ -849,8 +750,6 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
     genotypeDistanceMatrix: genotypeMatrix,
     mutationMatrix,
     canShowMutationCounts,
-    medianGraph,
-    medianEpsilon,
     stats: {
       samples: samples.length,
       genotypes: nodes.length,
@@ -863,7 +762,6 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
       variantSites,
       metric: networkMetric,
       algorithm: null,
-      includeTies,
     },
   };
 }

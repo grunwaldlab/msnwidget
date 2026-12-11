@@ -1,7 +1,7 @@
 import * as d3 from "d3";
 import Graph from "graphology";
 import indexHtml from "../index.html?raw";
-import { buildNetwork, combineMetadataRows, normalizeMetadataRows, findMetadataIdColumns, computeMedianJoiningNetwork, parseDataset, parseMetadata, summarizeMetadata } from "./network.js";
+import { addReticulationEdges, buildNetwork, combineMetadataRows, normalizeMetadataRows, findMetadataIdColumns, parseDataset, parseMetadata, summarizeMetadata } from "./network.js";
 import { isDateValue } from "./utils.js";
 import "./exports.js";
 import { deriveDisplayGraph as deriveMixedDisplayGraph } from "./display.js";
@@ -127,57 +127,54 @@ export function msnWidget(container, datasets = [], options = {}) {
   const layer = svg.append("g"), boundaryLayer = layer.append("g"), linkLayer = layer.append("g"), nodeLayer = layer.append("g");
   const lassoPath = svg.append("path").attr("fill", "#287b7820").attr("stroke", "#287b78").attr("stroke-width", 1.5).attr("pointer-events", "none");
 
-  let graph = null, msnGraph = null, medianGraph = null, medianNodes = null, distanceMatrix = null, mutationMatrix = null, canShowMutationCounts = false, networkMode = "mlg", medianEpsilon = Number(options.medianEpsilon) || 0, stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
+  let graph = null, msnGraph = null, distanceMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = options.edgeDisplay === "mutations" ? "mutations" : "similarity", stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
     height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
   let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
   let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null;
 
   const positions = new Map();
-  const networkPanel = document.createElement("div");
-  networkPanel.className = "msnw-network-tabs";
-  networkPanel.setAttribute("role", "tablist");
-  networkPanel.setAttribute("aria-label", "Network type");
-  const makeNetworkTab = (mode, label) => {
-    const tab = document.createElement("button");
-    tab.type = "button";
-    tab.dataset.networkTab = mode;
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(mode === networkMode));
-    tab.textContent = label;
-    return tab;
-  };
-  networkPanel.append(makeNetworkTab("mlg", "MLG"), makeNetworkTab("haplotype", "Haplotype"));
-  floatingControls.prepend(networkPanel);
   const clusterCutoffLabel = control("distance-cutoff").closest("label");
   clusterCutoffLabel.firstChild.textContent = "Cluster distance cutoff ";
-  const medianControl = document.createElement("label");
-  medianControl.hidden = true;
-  medianControl.textContent = "Median epsilon ";
-  const medianOutput = document.createElement("output");
-  medianOutput.dataset.value = "median-epsilon";
-  medianOutput.textContent = medianEpsilon.toFixed(3);
-  const medianSlider = document.createElement("input");
-  medianSlider.type = "range";
-  medianSlider.dataset.control = "median-epsilon";
-  medianSlider.min = "0";
-  medianSlider.max = "0.1";
-  medianSlider.step = "0.001";
-  medianSlider.value = String(medianEpsilon);
-  medianControl.append(medianOutput, medianSlider);
-  floatingControls.insertBefore(medianControl, clusterCutoffLabel);
   const viewControls = find(".msnw-view");
   const recalculateControl = find('[data-action="recalculate-hidden"]');
   const unhideControl = find('[data-action="unhide"]');
-  function updateFloatingOrder() {
-    const controls = [networkPanel, viewControls, clusterCutoffLabel];
-    if (networkMode === "haplotype") {
-      controls.push(medianControl, unhideControl);
-    } else {
-      controls.push(recalculateControl, unhideControl);
-    }
-    floatingControls.append(...controls);
-  }
-  updateFloatingOrder();
+  const tiesControl = document.createElement("label");
+  tiesControl.className = "msnw-check";
+  const tiesInput = document.createElement("input");
+  tiesInput.type = "checkbox";
+  tiesInput.dataset.control = "include-ties";
+  tiesInput.checked = includeTies;
+  tiesControl.append(tiesInput, document.createTextNode(" Include ties"));
+  const reticulationControl = document.createElement("label");
+  reticulationControl.className = "msnw-check";
+  const reticulationInput = document.createElement("input");
+  reticulationInput.type = "checkbox";
+  reticulationInput.dataset.control = "include-reticulations";
+  reticulationInput.checked = includeReticulations;
+  reticulationControl.append(reticulationInput, document.createTextNode(" Include reticulations"));
+  const tauControl = document.createElement("label");
+  tauControl.textContent = "Reticulation tolerance ";
+  const tauOutput = document.createElement("output");
+  tauOutput.dataset.value = "tau";
+  tauOutput.textContent = tau.toFixed(3);
+  const tauSlider = document.createElement("input");
+  tauSlider.type = "range";
+  tauSlider.dataset.control = "tau";
+  tauSlider.min = "0";
+  tauSlider.max = "2";
+  tauSlider.step = "0.01";
+  tauSlider.value = String(tau);
+  tauSlider.disabled = !includeReticulations;
+  tauControl.append(tauOutput, tauSlider);
+  const edgeControl = document.createElement("label");
+  edgeControl.textContent = "Edge labels ";
+  const edgeSelect = document.createElement("select");
+  edgeSelect.dataset.control = "edge-display";
+  edgeSelect.append(new Option("Similarity", "similarity"), new Option("Mutation counts / hash marks", "mutations"));
+  edgeSelect.value = options.edgeDisplay === "mutations" ? "mutations" : "similarity";
+  edgeControl.append(edgeSelect);
+  find('[data-panel="network"]').append(edgeControl);
+  floatingControls.append(clusterCutoffLabel, viewControls, tiesControl, reticulationControl, tauControl, recalculateControl, unhideControl);
   let datasetList;
   if (Array.isArray(datasets)) {
     datasetList = [...datasets];
@@ -208,9 +205,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     sizeLegendNode.setAttribute("width", width);
     sizeLegendNode.setAttribute("height", height);
     sizeLegendNode.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    /* if (edgeLegendDrawing) {
-      edgeLegendDrawing.setAttribute("transform", `translate(${Math.max(0, (width - sizeLegendDimensions.width) / 2)}, 0)`);
-    } */
+    
     circles.forEach((circle, index) => {
       circle.setAttribute("r", radii[index]);
       circle.setAttribute("cx", centers[index]);
@@ -281,8 +276,8 @@ export function msnWidget(container, datasets = [], options = {}) {
     metadataIdColumnLabel.hidden = !metadataLoaded;
     datasetUpload.hidden = false;
     floatingControls.hidden = !datasetLoaded;
-    find('[data-action="recalculate-hidden"]').hidden = networkMode !== "mlg";
-    medianControl.hidden = networkMode !== "haplotype";
+    find('[data-action="recalculate-hidden"]').hidden = false;
+    tauSlider.disabled = !includeReticulations;
     legends.hidden = !datasetLoaded;
     emptyState.hidden = !datasetLoaded || rendered.nodes.length > 0;
 
@@ -295,12 +290,6 @@ export function msnWidget(container, datasets = [], options = {}) {
       } else {
         tab.setAttribute("tabindex", "-1");
       }
-    });
-    const medianAvailable = Boolean(medianNodes?.length >= 3 && stats?.kind !== "matrix");
-    medianControl.querySelector("input").disabled = !medianAvailable;
-    medianControl.title = medianAvailable ? "Control inferred median edge retention." : "Distance matrices do not contain site states for Median Joining.";
-    root.querySelectorAll("[data-network-tab]").forEach((tab) => {
-      tab.disabled = false;
     });
 
     if (!datasetLoaded && activeTab !== "data") {
@@ -348,7 +337,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       dataset = payload.dataset;
     }
     const result = buildNetwork(dataset, payload.options);
-    return { graph: result.graph.export(), medianGraph: result.medianGraph?.export() ?? null, distanceMatrix: result.distanceMatrix, mutationMatrix: result.mutationMatrix, canShowMutationCounts: result.canShowMutationCounts, stats: result.stats, metadata: result.metadata };
+    return { graph: result.graph.export(), distanceMatrix: result.distanceMatrix, mutationMatrix: result.mutationMatrix, canShowMutationCounts: result.canShowMutationCounts, stats: result.stats, metadata: result.metadata };
   }
 
   function getGroupSampleIds() {
@@ -417,7 +406,7 @@ export function msnWidget(container, datasets = [], options = {}) {
         rows = tables[Number(activeTable)]?.rows ?? [];
       }
       const metadataText = tables[Number(activeTable)]?.raw;
-       const payload = { options: { metric: options.metric ?? "bitwise", metadata: rows, metadataText, colorByFields: options.color_by_list, includeTies: Boolean(options.includeTies), algorithm: options.algorithm ?? "prim", medianEpsilon, sampleIds } };
+       const payload = { options: { metric: options.metric ?? "bitwise", metadata: rows, metadataText, colorByFields: options.color_by_list, sampleIds } };
       if (Array.isArray(source.datasets)) {
         payload.sources = source.datasets.map(datasetPartToSource);
         payload.metadata = source.metadata;
@@ -429,19 +418,16 @@ export function msnWidget(container, datasets = [], options = {}) {
         return;
       }
       msnGraph = Graph.from(result.graph);
-      medianGraph = result.medianGraph ? Graph.from(result.medianGraph) : null;
-      medianNodes = msnGraph.nodes().map((id) => msnGraph.getNodeAttributes(id));
-      if (networkMode === "haplotype" && !medianGraph && stats?.kind !== "matrix") {
-        networkMode = "mlg";
-      }
       distanceMatrix = result.distanceMatrix;
       mutationMatrix = result.mutationMatrix;
       canShowMutationCounts = result.canShowMutationCounts;
-      graph = networkMode === "haplotype" && medianGraph ? medianGraph : msnGraph;
+      graph = addReticulationEdges(msnGraph, msnGraph.nodes().map((id) => msnGraph.getNodeAttributes(id)), distanceMatrix, { includeTies, includeReticulations, tau, mutationMatrix });
       stats = result.stats;
       stats.msnEdges = stats.edges;
-      stats.networkType = networkMode;
-      stats.medianEpsilon = medianEpsilon;
+      stats.networkType = "msn";
+      stats.includeTies = includeTies;
+      stats.includeReticulations = includeReticulations;
+      stats.tau = tau;
       stats.edges = graph.size;
       updateDistanceCutoffRange();
       allSampleIds = result.stats.allSampleIds;
@@ -627,7 +613,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
     metadata = parsed;
     const map = new Map(parsed.map((row) => [row.id, row]));
-    [msnGraph, medianGraph].filter(Boolean).forEach((network) => network.forEachNode((id, attrs) => {
+    [msnGraph].filter(Boolean).forEach((network) => network.forEachNode((id, attrs) => {
       network.setNodeAttribute(id, "records", attrs.sampleIds.map((sample) => map.get(sample) ?? { id: sample }));
     }));
     stats.unmatchedMetadata = parsed.filter((row) => !allSampleIds.includes(row.id)).map((row) => row.id);
@@ -835,10 +821,9 @@ export function msnWidget(container, datasets = [], options = {}) {
     return (1 - link.weight).toFixed(3);
   }
 
-  const usesMutationLabels = () => networkMode === "haplotype" ? canShowMutationCounts : stats?.kind === "matrix" && canShowMutationCounts;
-  const showMutationHashes = (link) => networkMode === "haplotype" && usesMutationLabels() && Number.isFinite(link.mutationCount);
-  const showMutationCountLabel = (link) => showMutationHashes(link) && link.mutationCount > 10;
-  const showMutationNumber = (link) => networkMode === "mlg" && usesMutationLabels() && Number.isFinite(link.mutationCount);
+  const usesMutationLabels = () => edgeDisplay === "mutations" && canShowMutationCounts;
+  const showMutationHashes = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount) && link.mutationCount <= 10;
+  const showMutationCountLabel = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount) && link.mutationCount > 10;
 
   function positionEdgeHashes(selection) {
     selection.attr("transform", (link) => {
@@ -928,15 +913,22 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
 
   function renderLinks() {
+    const mutationMode = usesMutationLabels();
     const links = linkLayer.selectAll("line").data(rendered.links, (d) => d.id).join("line")
-      .attr("stroke", (d) => networkMode === "mlg" ? colorForEdge(d.weight) : "#51646a").attr("stroke-width", (d) => networkMode === "mlg" ? 1 + (1 - d.weight) * 3 : 1.5)
+      .attr("stroke", mutationMode ? "#51646a" : (d) => colorForEdge(d.weight)).attr("stroke-width", mutationMode ? 1.5 : (d) => 1 + (1 - d.weight) * 3)
       .attr("stroke-dasharray", (d) => {
+        if (mutationMode) {
+          return null;
+        }
         if (view === "full" && d.weight > distanceCutoff + 1e-12) {
           return "5 4";
         }
         return null;
       })
       .attr("opacity", (d) => {
+        if (mutationMode) {
+          return 1;
+        }
         if (view === "full" && d.weight > distanceCutoff + 1e-12) {
           return 0.65;
         }
@@ -947,7 +939,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     const edgeLabels = linkLayer.selectAll(".msnw-edge-label").data(rendered.links, (d) => d.id).join("text").attr("class", "msnw-edge-label").attr("text-anchor", "middle")
       .attr("dominant-baseline", "central").attr("font-size", 8).attr("font-family", "sans-serif").attr("fill", "#51646a").attr("stroke", "#fff").attr("stroke-width", 2.5)
       .attr("stroke-linejoin", "round").attr("paint-order", "stroke").attr("aria-hidden", "true")
-      .attr("pointer-events", "none").text((d) => showMutationCountLabel(d) || showMutationNumber(d) || !showMutationHashes(d) ? edgeLabel(d) : "");
+      .attr("pointer-events", "none").text((d) => showMutationCountLabel(d) || !showMutationHashes(d) ? edgeLabel(d) : "");
     const edgeHashes = linkLayer.selectAll(".msnw-edge-hashes").data(rendered.links, (d) => d.id).join("g").attr("class", "msnw-edge-hashes").attr("pointer-events", "none");
     edgeHashes.each(function (link) {
       const count = showMutationHashes(link) && !showMutationCountLabel(link) ? Math.min(10, Math.max(0, Math.round(link.mutationCount))) : 0;
@@ -1015,16 +1007,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     simulation = d3
       .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 60 + d.weight * 400).strength(0.65))
       .force("charge", d3.forceManyBody().strength(-180)).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
-      .force("bounds", () => {
-        const minimumZoom = zoom.scaleExtent()[0]; // ensure that nodes stay within the visible area of the SVG, accounting for zoom level and node radius
-        const xInset = width * (1 - 1 / minimumZoom) / 2;
-        const yInset = height * (1 - 1 / minimumZoom) / 2;
-        rendered.nodes.forEach((node) => {
-          const padding = radius(node) + 14;
-          node.x = Math.max(xInset + padding, Math.min(width - xInset - padding, node.x));
-          node.y = Math.max(yInset + padding, Math.min(height - yInset - padding, node.y));
-        });
-      });
+      .force("x", d3.forceX(width / 2).strength(0.005)).force("y", d3.forceY(height / 2).strength(0.005))
   }
 
   // manually verified
@@ -1257,21 +1240,31 @@ export function msnWidget(container, datasets = [], options = {}) {
       sizeLegend.append("circle").attr("cx", currentX).attr("cy", 43).attr("r", r).attr("data-base-radius", r).attr("fill", "#dcece7").attr("stroke", "#287b78");
       sizeLegend.append("text").attr("data-frequency", frequency).attr("x", currentX).attr("y", 85).attr("text-anchor", "middle").attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(frequency);
     });
-    const similarityLegend = makeLegendSvg(180, 80, networkMode === "mlg" ? "Edge similarity and branch darkness" : "Haplotype mutation difference labels");
-    appendLegendTitle(similarityLegend, networkMode === "mlg" ? "edge similarity" : "mutation differences");
-    const [minimumEdge, maximumEdge] = edgeDomain;
-    const edgeColor = (position) => EDGE_COLOR(1 - position);
-    edgeLegendDrawing = similarityLegend.append("g").node();
-
-    [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
-      const dissimilarity = minimumEdge + position * (maximumEdge - minimumEdge);
-      d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", networkMode === "mlg" ? edgeColor(position) : "#51646a").attr("stroke-width", networkMode === "mlg" ? 1 + dissimilarity * 3 : 1.5);
-    });
-
-    d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(networkMode === "mlg" ? (1 - maximumEdge).toFixed(3) : "1");
-    d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(networkMode === "mlg" ? (1 - minimumEdge).toFixed(3) : "10+");
+    const edgeLegend = makeLegendSvg(180, 80, usesMutationLabels() ? "Mutation differences shown as hash marks" : "Edge similarity and branch darkness");
+    appendLegendTitle(edgeLegend, usesMutationLabels() ? "mutation differences" : "edge similarity");
+    edgeLegendDrawing = edgeLegend.append("g").node();
+    if (usesMutationLabels()) {
+      [{ x: 18, count: 1 }, { x: 78, count: 5 }, { x: 138, count: 10 }].forEach(({ x, count }) => {
+        const group = d3.select(edgeLegendDrawing).append("g").attr("transform", `translate(${x},43)`);
+        group.append("line").attr("x1", -18).attr("x2", 18).attr("stroke", "#51646a").attr("stroke-width", 1.5);
+        for (let i = 0; i < count; i++) {
+          const offset = (i - (count - 1) / 2) * 4;
+          group.append("line").attr("x1", offset).attr("x2", offset).attr("y1", -4).attr("y2", 4).attr("stroke", "#51646a").attr("stroke-width", 1.2).attr("stroke-linecap", "round");
+        }
+        group.append("text").attr("x", 0).attr("y", 27).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "#6b8085").text(count === 10 ? "10+" : count);
+      });
+    } else {
+      const [minimumEdge, maximumEdge] = edgeDomain;
+      const edgeColor = (position) => EDGE_COLOR(1 - position);
+      [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
+        const dissimilarity = minimumEdge + position * (maximumEdge - minimumEdge);
+        d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
+      });
+      d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text((1 - maximumEdge).toFixed(3));
+      d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text((1 - minimumEdge).toFixed(3));
+    }
     sizeLegendNode = sizeLegend.node();
-    element.append(sizeLegendNode, similarityLegend.node());
+    element.append(sizeLegendNode, edgeLegend.node());
     scaleSizeLegend(d3.zoomTransform(svg.node()).k);
   }
 
@@ -1353,77 +1346,38 @@ export function msnWidget(container, datasets = [], options = {}) {
     render({ transitionFrom });
   }
 
-  function ensureMedianGraph() {
-    if (medianGraph) {
-      return true;
-    }
-    if (!medianNodes?.length || !distanceMatrix) {
-      return false;
-    }
-    try {
-      medianGraph = computeMedianJoiningNetwork(medianNodes, distanceMatrix, { mutationMatrix, epsilon: medianEpsilon });
-      find(".msnw-notice").textContent = "";
-      return Boolean(medianGraph);
-    } catch (error) {
-      reportError(error);
-      find(".msnw-notice").textContent = error.message;
-      return false;
-    }
-  }
-
-  function setNetworkMode(value) {
-    const next = value === "haplotype" ? "haplotype" : "mlg";
-    if (next === "haplotype" && stats?.kind !== "matrix" && !ensureMedianGraph()) {
-      return;
-    }
-    if (networkMode === next) {
-      return;
-    }
+  function rebuildReticulation() {
     const transitionFrom = snapshotRenderedNodes();
-    networkMode = next;
-    graph = networkMode === "haplotype" && medianGraph ? medianGraph : msnGraph;
+    graph = addReticulationEdges(msnGraph, msnGraph.nodes().map((id) => msnGraph.getNodeAttributes(id)), distanceMatrix, { includeTies, includeReticulations, tau, mutationMatrix });
     clusterExpansion.clear();
-    updateDistanceCutoffRange();
     if (stats) {
-      stats.networkType = networkMode;
       stats.edges = graph.size;
+      stats.includeTies = includeTies;
+      stats.includeReticulations = includeReticulations;
+      stats.tau = tau;
     }
-    root.querySelectorAll("[data-network-tab]").forEach((tab) => {
-      tab.disabled = false;
-      tab.setAttribute("aria-selected", String(tab.dataset.networkTab === networkMode));
-    });
-    medianControl.hidden = networkMode !== "haplotype";
-    updateFloatingOrder();
     render({ transitionFrom });
   }
 
-  function setMedianEpsilon(value) {
-    medianEpsilon = Math.max(0, Math.min(0.1, Number(value) || 0));
-    medianOutput.textContent = medianEpsilon.toFixed(3);
-    medianSlider.value = String(medianEpsilon);
-    if (!medianNodes || !distanceMatrix) {
-      return;
-    }
-    if (!ensureMedianGraph()) {
-      return;
-    }
-    const transitionFrom = snapshotRenderedNodes();
-    try {
-      medianGraph = computeMedianJoiningNetwork(medianNodes, distanceMatrix, { mutationMatrix, epsilon: medianEpsilon });
-    } catch (error) {
-      reportError(error);
-      find(".msnw-notice").textContent = error.message;
-      return;
-    }
-    if (networkMode === "haplotype" && medianGraph) {
-      graph = medianGraph;
-      clusterExpansion.clear();
-      updateDistanceCutoffRange();
-      if (stats) {
-        stats.edges = graph.size;
-        stats.medianEpsilon = medianEpsilon;
-      }
-      render({ transitionFrom });
+  function setIncludeTies(value) {
+    includeTies = Boolean(value);
+    tiesInput.checked = includeTies;
+    rebuildReticulation();
+  }
+
+  function setIncludeReticulations(value) {
+    includeReticulations = Boolean(value);
+    reticulationInput.checked = includeReticulations;
+    tauSlider.disabled = !includeReticulations;
+    rebuildReticulation();
+  }
+
+  function setTau(value) {
+    tau = Math.max(0, Math.min(2, Number(value) || 0));
+    tauOutput.textContent = tau.toFixed(3);
+    tauSlider.value = String(tau);
+    if (includeReticulations) {
+      rebuildReticulation();
     }
   }
 
@@ -1462,10 +1416,6 @@ export function msnWidget(container, datasets = [], options = {}) {
       return;
     }
     if (button.disabled) {
-      return;
-    }
-    if (button.dataset.networkTab) {
-      setNetworkMode(button.dataset.networkTab);
       return;
     }
     if (button.dataset.tab) {
@@ -1556,8 +1506,18 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
   root.addEventListener("change", (event) => {
     const name = event.target.dataset.control;
-    if (name === "median-epsilon") {
-      setMedianEpsilon(event.target.value);
+    if (name === "include-ties") {
+      setIncludeTies(event.target.checked);
+    }
+    if (name === "include-reticulations") {
+      setIncludeReticulations(event.target.checked);
+    }
+    if (name === "tau") {
+      setTau(event.target.value);
+    }
+    if (name === "edge-display") {
+      edgeDisplay = event.target.value;
+      render();
     }
     if (name === "dataset" && event.target.value !== "") {
       run(load(datasetList[Number(event.target.value)]));
@@ -1655,8 +1615,8 @@ export function msnWidget(container, datasets = [], options = {}) {
   control("distance-cutoff").addEventListener("input", (event) => setDistanceCutoff(Number(event.target.value)));
   control("zoom").addEventListener("input", (event) => svg.call(zoom.scaleTo, Number(event.target.value)));
   root.addEventListener("input", (event) => {
-    if (event.target.matches('[data-control="median-epsilon"]')) {
-      setMedianEpsilon(event.target.value);
+    if (event.target.matches('[data-control="tau"]')) {
+      setTau(event.target.value);
     }
     if (event.target.matches("[data-palette-stop]")) {
       updatePaletteStopButtons();
@@ -1697,10 +1657,10 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
   // load() reports its own failures; this suppresses the unused promise rejection.
   ready.catch(() => {});
-  return { ready, load, setMetadata, setDistanceCutoff, setMode: setNetworkMode, setNetworkMode, setMedianEpsilon, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
+  return { ready, load, setMetadata, setDistanceCutoff, setTau, setIncludeTies, setIncludeReticulations, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
     getState: () => {
       const group = groupChoices[Number(control("group-value").value)];
-      return { threshold: 1 - distanceCutoff, distanceCutoff, networkMode, networkType: networkMode, medianEpsilon, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
+      return { threshold: 1 - distanceCutoff, distanceCutoff, includeTies, includeReticulations, tau, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
     },
     destroy() {
       destroyed = true;
@@ -1714,4 +1674,4 @@ export function msnWidget(container, datasets = [], options = {}) {
 }
 
 export { parseFasta, parseVcf, parseDistanceMatrix, parseMetadata, parseDataset, decompressCompressed, inferFormat, findMetadataIdColumns } from "./parsers.js";
-export { packDNA, distancePacked, buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, computeMedianJoiningNetwork, clusterByThreshold, collapseToClusterGraph, expandToSampleGraph, graphologyToD3, summarizeMetadata } from "./network.js";
+export { packDNA, distancePacked, buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, clusterByThreshold, collapseToClusterGraph, expandToSampleGraph, graphologyToD3, summarizeMetadata } from "./network.js";

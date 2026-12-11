@@ -349,6 +349,11 @@
   font-weight: 600;
 }
 
+.msnw-floating label:nth-child(5) {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
 .msnw-floating output { 
   float: right; 
   font-family: monospace; 
@@ -391,12 +396,13 @@
 .msnw-view { 
   display: flex; 
   margin: 3px 0 6px; 
+  padding: 4px 0px;
 }
 
 .msnw-view button { 
   flex: 1; 
-  border-radius: 0; 
   padding: 5px 10px;
+  border-radius: 0; 
   white-space: nowrap;
 }
 

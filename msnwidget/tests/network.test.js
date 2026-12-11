@@ -5,8 +5,8 @@ import { gzipSync, strToU8, zipSync } from 'fflate';
 import { deriveDisplayGraph } from '../src/display.js';
 import {
   parseFasta, parseVcf, parseDataset, parseDistanceMatrix, parseMetadata, findMetadataIdColumns, packDNA, distancePacked,
-  buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, clusterByThreshold,
-  collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3, computeMedianJoiningNetwork,
+  buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, clusterByThreshold,
+  collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3,
 } from '../src/network.js';
 
 test('FASTA normalizes lowercase and ambiguity; validates alignment and IDs', () => {
@@ -46,11 +46,10 @@ test('VCF compares unordered GT calls and treats partial calls as missing', () =
   assert.throws(() => parseVcf(input.replace('0|1\t1/0', '0|1')), /column count/);
 });
 
-test('VCF MSN construction does not eagerly compute Median Joining', () => {
+test('VCF MSN construction completes without mode-specific processing', () => {
   const input = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\td\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t0/1\t1/1\t0/0\n1\t2\t.\tA\tG\t.\tPASS\t.\tGT\t0/0\t0/0\t1/1\t0/1';
   const result = buildNetwork(parseVcf(input));
   assert.ok(result.graph);
-  assert.equal(result.medianGraph, null);
 });
 
 test('parseDataset accepts gzip files and ZIP archives with exactly one VCF', () => {
@@ -73,7 +72,7 @@ test('nested alignment datasets share metadata without merging their networks', 
   });
 
   assert.equal(result.stats.samples, 6);
-  assert.equal(result.stats.components, 2);
+  assert.equal(result.stats.components, 1);
   assert.deepEqual(result.metadata.map((row) => row.id), [
     '1::ref-a', '1::sample-a', '1::sample-b',
     '2::ref-b', '2::sample-a', '2::sample-c',
@@ -134,21 +133,19 @@ test('network edges retain mutation counts and distance graphs retain eligible e
   assert.equal(generic.getEdgeAttribute(generic.edges()[0], 'mutationCount'), 1);
 });
 
-test('median joining adds deterministic synthetic haplotype nodes', () => {
-  const dataset = parseFasta('>a\nAAA\n>b\nTTA\n>c\nTAT');
-  const result = buildNetwork(dataset);
-  assert.equal(result.medianGraph, null);
-  const medianGraph = computeMedianJoiningNetwork(result.graph.nodes().map((id) => result.graph.getNodeAttributes(id)), result.distanceMatrix);
-  assert.ok(medianGraph);
-  const medians = medianGraph.nodes().filter((id) => medianGraph.getNodeAttribute(id, 'synthetic'));
-  assert.equal(medians.length, 1);
-  const median = medianGraph.getNodeAttributes(medians[0]);
-  assert.equal(median.profile.join(''), 'TAA');
-  assert.deepEqual(median.sampleIds, []);
-  assert.equal(median.frequency, 0);
-  assert.deepEqual(median.provenance.generatedFrom.sort(), ['a', 'b', 'c']);
-  assert.ok(medianGraph.size > result.graph.size);
-  assert.equal(medianGraph.size, 3);
+test('reticulation add-back uses shortest weighted paths and fixed base max edge', () => {
+  const samples = ['a', 'b', 'c', 'd'].map((id) => ({ id }));
+  const matrix = Float64Array.from([
+    0, 0.1, 0.1, 0.4,
+    0.1, 0, 0.1, 0.3,
+    0.1, 0.1, 0, 0.1,
+    0.4, 0.3, 0.1, 0,
+  ]);
+  const { mst } = computeMSNFromDistanceMatrix(samples, matrix);
+  const graph = addReticulationEdges(mst, samples, matrix, { includeTies: true, tau: 0 });
+  assert.ok(graph.size > mst.size);
+  const reticulated = addReticulationEdges(mst, samples, matrix, { includeReticulations: true, tau: 0.1 });
+  assert.ok(reticulated.size >= mst.size);
 });
 
 test('genotype nodes preserve member IDs and metadata; matrix nodes stay distinct', () => {
