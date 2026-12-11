@@ -3,7 +3,7 @@ import Graph from "graphology";
 import indexHtml from "../index.html?raw";
 import { addReticulationEdges, buildNetwork, combineMetadataRows, normalizeMetadataRows, findMetadataIdColumns, parseDataset, parseMetadata, summarizeMetadata } from "./network.js";
 import { isDateValue } from "./utils.js";
-import "./exports.js";
+import { exportPlot as runExportPlot } from "./exports.js";
 import { deriveDisplayGraph as deriveMixedDisplayGraph } from "./display.js";
 import { createPaletteController } from "./palette.js";
 import "./widget.css";
@@ -107,6 +107,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   const datasetSelect = control("dataset");
   const metadataTableSelect = control("metadata-table");
   const metadataIdColumnSelect = control("metadata-id-column");
+  const measureControls = [...root.querySelectorAll("[data-measure-control]")];
   const datasetUpload = control("input").closest(".msnw-file-button");
   const metadataUpload = control("metadata").closest(".msnw-file-button");
   const datasetSelectLabel = datasetSelect.closest("label");
@@ -126,11 +127,14 @@ export function msnWidget(container, datasets = [], options = {}) {
   const svg = d3.select(find(".msnw-canvas"));
   const layer = svg.append("g"), boundaryLayer = layer.append("g"), linkLayer = layer.append("g"), nodeLayer = layer.append("g");
   const lassoPath = svg.append("path").attr("fill", "#287b7820").attr("stroke", "#287b78").attr("stroke-width", 1.5).attr("pointer-events", "none");
-
-  let graph = null, msnGraph = null, distanceMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = options.edgeDisplay === "mutations" ? "mutations" : "similarity", stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
-    height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
+  const configuredDistanceCutoff = Number.isFinite(Number(options.distanceCutoff))
+      ? Number(options.distanceCutoff)
+      : null;
+  const configuredThreshold = Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : null;
+  let graph = null, msnGraph = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = options.edgeDisplay === "mutations" ? "mutations" : "similarity", stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
+    height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, hasLoadedNetwork = false, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
   let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
-  let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null;
+  let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null, activeMeasure = { type: "distance", title: "Sequence differences", unit: "" };
 
   const positions = new Map();
   const clusterCutoffLabel = control("distance-cutoff").closest("label");
@@ -177,19 +181,20 @@ export function msnWidget(container, datasets = [], options = {}) {
   floatingControls.append(clusterCutoffLabel, viewControls, tiesControl, reticulationControl, tauControl, recalculateControl, unhideControl);
   let datasetList;
   if (Array.isArray(datasets)) {
-    datasetList = [...datasets];
+    datasetList = datasets.map((dataset) => structuredClone(dataset));
   } else {
-    datasetList = [datasets];
+    datasetList = [structuredClone(datasets)];
   }
-  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), reportedErrors = new WeakSet();
+  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), measureSettingsByDataset = new WeakMap(), layoutSettingsByDataset = new WeakMap(), edgeDomainByDataset = new WeakMap(), cutoffMaxByDataset = new WeakMap(), cutoffByDataset = new WeakMap(), publicSources = new WeakMap(), reportedErrors = new WeakSet();
   const sizeLegendDimensions = { width: 190, height: 86 };
 
   function scaleSizeLegend(scale) {
     if (!sizeLegendNode) {
       return;
     }
+    find(".msnw-legends").style.transform = scale > 1 ? `scale(${1 / scale})` : "";
     const circles = [...sizeLegendNode.querySelectorAll("circle")], labels = [...sizeLegendNode.querySelectorAll("[data-frequency]")], radii = circles.map((circle) => Number(circle.dataset.baseRadius) * scale);
-    const preferredGap = 16, horizontalMargin = 8, titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
+    const preferredGap = 16, horizontalMargin = Math.max(3, Math.min(18, 8 + (1 - scale) * 10)), titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
     const radiusTotal = radii.reduce((sum, radius) => sum + radius, 0);
     const minimumWidth = 2 * horizontalMargin + 2 * radiusTotal + preferredGap * (radii.length - 1), width = Math.max(sizeLegendDimensions.width, minimumWidth);
     const horizontalOverflow = Math.max(0, minimumWidth - sizeLegendDimensions.width);
@@ -216,7 +221,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
   const zoom = d3
     .zoom()
-    .scaleExtent([0.3, 1.5])
+    .scaleExtent([0.05, 1.5])
     .filter((event) => {
       if (!control("pan").checked || control("lasso").checked || event.shiftKey || event.type === "dblclick") {
         return false;
@@ -244,9 +249,12 @@ export function msnWidget(container, datasets = [], options = {}) {
     console.error("[MSN widget]", reported);
   }
 
-  function createMetadataTable(name, data, idColumn) {
+  function createMetadataTable(name, data, idColumn, deferIdDetection = false) {
     if (typeof data !== "string") {
       return { name, rows: data };
+    }
+    if (deferIdDetection) {
+      return { name, raw: data, idColumns: [], idColumn: idColumn ?? null, rows: [] };
     }
     const idColumns = findMetadataIdColumns(data, allSampleIds);
     if (!idColumns.length) {
@@ -280,6 +288,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     tauSlider.disabled = !includeReticulations;
     legends.hidden = !datasetLoaded;
     emptyState.hidden = !datasetLoaded || rendered.nodes.length > 0;
+    find('[data-action="refresh-layout"]').disabled = !datasetLoaded;
 
     tabs.forEach((tab) => {
       const available = datasetLoaded || tab.dataset.tab === "data";
@@ -355,13 +364,281 @@ export function msnWidget(container, datasets = [], options = {}) {
     });
   }
 
+  const formatMeasureValue = (value) => {
+    if (!Number.isFinite(Number(value))) return "—";
+    const number = Number(value);
+    return Number.isInteger(number) ? String(number) : String(Number(number.toPrecision(3)));
+  };
+
+  function measureValueLabel(value) {
+    const formatted = formatMeasureValue(value);
+    return activeMeasure.unit ? `${formatted} ${activeMeasure.unit}` : formatted;
+  }
+
+  const measureCacheKey = (measure) => measure?.mode ?? "matrix";
+
+  function cacheForDataset(cache, source) {
+    if (!source) return new Map();
+    if (!cache.has(source)) cache.set(source, new Map());
+    return cache.get(source);
+  }
+
+  const defaultLayoutSettings = () => ({ strength: 180, maxDistance: null });
+
+  function layoutSettingsFor(source) {
+    if (!source) return defaultLayoutSettings();
+    if (!layoutSettingsByDataset.has(source)) {
+      layoutSettingsByDataset.set(source, defaultLayoutSettings());
+    }
+    return layoutSettingsByDataset.get(source);
+  }
+
+  function syncLayoutControls(source = currentSource) {
+    const layout = layoutSettingsFor(source);
+    control("repulsion-strength").value = String(layout.strength);
+    find('[data-value="repulsion-strength"]').value = String(layout.strength);
+    find('[data-value="repulsion-strength"]').textContent = String(layout.strength);
+    const rangeInput = control("repulsion-distance");
+    const unlimited = layout.maxDistance === null;
+    rangeInput.value = unlimited ? rangeInput.max : String(layout.maxDistance);
+    rangeInput.setAttribute("aria-valuetext", unlimited ? "Unlimited" : `${layout.maxDistance} layout units`);
+    find('[data-value="repulsion-distance"]').value = unlimited ? "Unlimited" : String(layout.maxDistance);
+    find('[data-value="repulsion-distance"]').textContent = unlimited ? "Unlimited" : String(layout.maxDistance);
+  }
+
+  function seedRefreshPositions(nodes) {
+    if (!nodes.length) return;
+    const seed = (Math.imul(++layoutRefreshSequence, 0x9e3779b1) ^ nodes.length) >>> 0;
+    let state = seed || 1;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 0x100000000;
+    };
+    nodes.forEach((node) => {
+      node.x = width * (0.2 + random() * 0.6);
+      node.y = height * (0.2 + random() * 0.6);
+      node.vx = 0;
+      node.vy = 0;
+      node.fx = null;
+      node.fy = null;
+    });
+  }
+
+  function applyLayoutSettings() {
+    if (!currentSource || destroyed) return;
+    const layout = layoutSettingsFor(currentSource);
+    const charge = simulation?.force("charge");
+    if (!charge) return;
+    charge.strength(-layout.strength).distanceMax(layout.maxDistance ?? Infinity);
+    simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart();
+  }
+
+  function measureSettingsFor(source) {
+    return cacheForDataset(measureSettingsByDataset, source);
+  }
+
+  function rememberMeasure(source, measure) {
+    if (!source || !measure) return;
+    const settings = measureSettingsFor(source);
+    const key = measureCacheKey(measure);
+    settings.set(key, { ...measure });
+    settings.activeKey = key;
+  }
+
+  function currentMeasureFor(source) {
+    const settings = measureSettingsFor(source);
+    return settings.get(settings.activeKey);
+  }
+
+  function defaultSequenceMeasure(mode, kind) {
+    const alignment = kind === "alignment";
+    return {
+      type: "distance",
+      mode,
+      title: alignment
+        ? mode === "count" ? "Different bases" : "Difference proportion"
+        : mode === "count" ? "Different genotype calls" : "Genotype-call proportion",
+      unit: mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion",
+    };
+  }
+
+  function sequenceKindForStats() {
+    return stats?.combinedKinds?.length === 1 ? stats.combinedKinds[0] : stats?.kind;
+  }
+
+  function defaultMeasureForCurrentMode() {
+    if (activeMeasure.mode) return defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats());
+    const type = activeMeasure.type === "similarity" ? "similarity" : "distance";
+    return { type, title: type === "similarity" ? "Similarity" : "Distance", unit: "" };
+  }
+
+  function displayedCutoffValue() {
+    return stats?.kind === "matrix" && !activeMeasure.mode && activeMeasure.type === "similarity" ? 1 - distanceCutoff : distanceCutoff;
+  }
+
+  function supportsSimilarityThresholdCompatibility() {
+    if (activeMeasure.mixed || activeMeasure.mode === "count") return false;
+    if (activeMeasure.mode === "proportion") return true;
+    if (stats?.kind !== "matrix" || activeMeasure.type === "similarity") return true;
+    const matrix = matrixObjectFor(currentSource);
+    return Boolean(matrix?.matrix?.flat().every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
+  }
+
+  function updateCutoffControl() {
+    const input = control("distance-cutoff");
+    const output = find('[data-value="distance-cutoff"]');
+    const similarity = stats?.kind === "matrix" && !activeMeasure.mode && activeMeasure.type === "similarity";
+    const labelText = activeMeasure.mixed
+      ? "Cluster distance cutoff (mixed measures) "
+      : similarity
+        ? "Similarity threshold "
+        : `${activeMeasure.title || "Distance"} cutoff `;
+    clusterCutoffLabel.firstChild.textContent = labelText;
+    if (activeMeasure.mixed) {
+      output.textContent = "Not comparable";
+      input.disabled = true;
+      return;
+    }
+    input.disabled = false;
+    const value = displayedCutoffValue();
+    output.textContent = measureValueLabel(value);
+    const rangeDistanceMax = maxDistanceCutoff > 0 ? maxDistanceCutoff : Math.max(1, distanceCutoff);
+    const sliderStep = rangeDistanceMax > 0
+      ? Number.isInteger(rangeDistanceMax) && !similarity ? "1" : String((similarity ? 1 : rangeDistanceMax) / 1000)
+      : "0.001";
+    input.min = similarity ? String(1 - rangeDistanceMax) : "0";
+    input.max = similarity ? "1" : String(rangeDistanceMax);
+    input.step = sliderStep;
+    input.value = String(value);
+  }
+
+  function matrixObjectFor(source) {
+    if (!source) return null;
+    if (source.distanceMatrix === undefined) {
+      if (source.kind === "matrix" && source.matrix) {
+        return { matrix: source.matrix, type: source.measure?.type ?? "distance", title: source.measure?.title, unit: source.measure?.unit, parsed: true };
+      }
+      return null;
+    }
+    if (typeof source.distanceMatrix === "string") {
+      try {
+        source.distanceMatrix = JSON.parse(source.distanceMatrix);
+      } catch {
+        return null;
+      }
+    }
+    return source.distanceMatrix && typeof source.distanceMatrix === "object" ? source.distanceMatrix : null;
+  }
+
+  function matrixValues(matrix) {
+    if (ArrayBuffer.isView(matrix)) return Array.from(matrix);
+    return Array.isArray(matrix) ? matrix.flat(Infinity) : [];
+  }
+
+  function invertMatrixValues(matrix) {
+    if (ArrayBuffer.isView(matrix)) return matrix.constructor.from(matrix, (value) => 1 - value);
+    if (Array.isArray(matrix)) return matrix.map((row) => Array.isArray(row) ? row.map((value) => 1 - value) : 1 - row);
+    return matrix;
+  }
+
+  function setMeasureControlsVisible(visible) {
+    measureControls.forEach((control) => { control.hidden = !visible; });
+  }
+
+  function syncMeasureControls() {
+    const matrix = matrixObjectFor(currentSource);
+    const visible = Boolean(stats?.samples);
+    setMeasureControlsVisible(visible);
+    if (!visible) return;
+    const modeControl = control("measure-mode");
+    const sequenceMeasureActive = Boolean(activeMeasure.mode);
+    const alignmentMeasure = stats.kind === "alignment" || stats.combinedKinds?.length > 0 && stats.combinedKinds.every((kind) => kind === "alignment");
+    const choices = stats.kind === "matrix" && !sequenceMeasureActive
+      ? [
+        { value: "distance", label: "Supplied distances" },
+        { value: "similarity", label: "Supplied similarities" },
+      ]
+      : [
+        { value: "count", label: alignmentMeasure ? "Different bases (count)" : "Different genotype calls (count)" },
+        { value: "proportion", label: alignmentMeasure ? "Different bases (proportion)" : "Different genotype calls (proportion)" },
+      ];
+    modeControl.replaceChildren(...choices.map(({ value, label }) => new Option(label, value)));
+    modeControl.value = activeMeasure.mode ?? activeMeasure.type;
+    const canConvert = Boolean(matrix && matrixValues(matrix.matrix).every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
+    modeControl.disabled = Boolean(activeMeasure.mixed) || (stats.kind === "matrix" && !sequenceMeasureActive && !canConvert);
+    control("measure-title").value = activeMeasure.title === "Distance" || activeMeasure.title === "Similarity" ? "" : activeMeasure.title;
+    control("measure-unit").value = activeMeasure.unit ?? "";
+    control("measure-title").disabled = Boolean(activeMeasure.mixed);
+    control("measure-unit").disabled = Boolean(activeMeasure.mixed);
+  }
+
+  function refreshMeasurePresentation() {
+    if (stats) stats.measure = { ...activeMeasure };
+    updateCutoffControl();
+    updateLegends();
+    renderLinks();
+  }
+
+  function updateNetworkMeasure(controlName, value) {
+    const matrixData = matrixObjectFor(currentSource);
+    if (controlName === "measure-mode") {
+      if (activeMeasure.mode) {
+        if (value === activeMeasure.mode) return;
+        const settings = measureSettingsFor(currentSource);
+        const nextMeasure = settings.get(value) ?? defaultSequenceMeasure(value, sequenceKindForStats());
+        activeMeasure = { ...nextMeasure };
+        rememberMeasure(currentSource, activeMeasure);
+        run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
+        return;
+      }
+      if (!matrixData || stats?.kind !== "matrix") return;
+      const nextType = value;
+      if (nextType === activeMeasure.type) return;
+      if (!["distance", "similarity"].includes(nextType)) return;
+      const values = matrixValues(matrixData.matrix);
+      if (!values.every((item) => Number.isFinite(item) && item >= 0 && item <= 1)) {
+        syncMeasureControls();
+        return;
+      }
+      if (matrixData.parsed && currentSource.kind === "matrix") {
+        currentSource.measure = { ...currentSource.measure, type: nextType };
+      } else {
+        matrixData.matrix = invertMatrixValues(matrixData.matrix);
+        matrixData.type = nextType;
+      }
+      const isDefaultTitle = activeMeasure.title === "Distance" || activeMeasure.title === "Similarity";
+      activeMeasure = {
+        ...activeMeasure,
+        type: nextType,
+        title: isDefaultTitle ? nextType === "similarity" ? "Similarity" : "Distance" : activeMeasure.title,
+      };
+      rememberMeasure(currentSource, activeMeasure);
+      run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
+      return;
+    }
+    const defaults = defaultMeasureForCurrentMode();
+    if (controlName === "measure-title") activeMeasure.title = value.trim().slice(0, 120) || defaults.title;
+    if (controlName === "measure-unit") activeMeasure.unit = value.trim().slice(0, 40) || defaults.unit;
+    rememberMeasure(currentSource, activeMeasure);
+    syncMeasureControls();
+    refreshMeasurePresentation();
+  }
+
   function updateDistanceCutoffRange() {
     const edgeWeights = graph?.edges().map((edge) => graph.getEdgeAttribute(edge, "weight")) ?? [];
-    maxDistanceCutoff = Math.max(0, ...edgeWeights);
-    distanceCutoff = 0;
-    control("distance-cutoff").min = 0;
-    control("distance-cutoff").max = maxDistanceCutoff;
-    control("distance-cutoff").value = 0;
+    const measureKey = measureCacheKey(activeMeasure);
+    const maximums = cacheForDataset(cutoffMaxByDataset, currentSource);
+    maxDistanceCutoff = maximums.get(measureKey) ?? Math.max(0, ...edgeWeights);
+    maximums.set(measureKey, maxDistanceCutoff);
+    const cutoffs = cacheForDataset(cutoffByDataset, currentSource);
+    const configured = cutoffs.size === 0
+      ? configuredDistanceCutoff ?? (configuredThreshold !== null && supportsSimilarityThresholdCompatibility() ? 1 - configuredThreshold : 0)
+      : 0;
+    const requestedCutoff = cutoffs.has(measureKey) ? cutoffs.get(measureKey) : configured;
+    distanceCutoff = Math.max(0, Math.min(maxDistanceCutoff, requestedCutoff));
+    hasLoadedNetwork = true;
+    cutoffs.set(measureKey, distanceCutoff);
+    updateCutoffControl();
   }
 
   async function load(source, settings = {}) {
@@ -387,7 +664,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       if (!preserveMetadata && !metadataByDataset.has(source) && source.metadata?.length) {
         const separateRows = Array.isArray(source.metadata) && source.metadata.length && source.metadata.every((table) => Array.isArray(table));
         if (source.metadata[0]?.data !== undefined) {
-          tables = source.metadata.map((table) => createMetadataTable(table.name ?? "Metadata", table.data, table.idColumn));
+          tables = source.metadata.map((table) => createMetadataTable(table.name ?? "Metadata", table.data, table.idColumn, true));
         } else if (separateRows) {
           tables = source.metadata.map((rows, index) => ({ name: `Metadata ${index + 1}`, rows }));
         } else {
@@ -406,7 +683,7 @@ export function msnWidget(container, datasets = [], options = {}) {
         rows = tables[Number(activeTable)]?.rows ?? [];
       }
       const metadataText = tables[Number(activeTable)]?.raw;
-       const payload = { options: { metric: options.metric ?? "bitwise", metadata: rows, metadataText, colorByFields: options.color_by_list, sampleIds } };
+       const payload = { options: { metric: options.metric ?? "bitwise", measure: currentMeasureFor(source) ?? options.measure, metadata: rows, metadataText, colorByFields: options.color_by_list, sampleIds } };
       if (Array.isArray(source.datasets)) {
         payload.sources = source.datasets.map(datasetPartToSource);
         payload.metadata = source.metadata;
@@ -420,9 +697,32 @@ export function msnWidget(container, datasets = [], options = {}) {
       msnGraph = Graph.from(result.graph);
       distanceMatrix = result.distanceMatrix;
       mutationMatrix = result.mutationMatrix;
+      differenceCountMatrix = result.differenceCountMatrix;
       canShowMutationCounts = result.canShowMutationCounts;
       graph = addReticulationEdges(msnGraph, msnGraph.nodes().map((id) => msnGraph.getNodeAttributes(id)), distanceMatrix, { includeTies, includeReticulations, tau, mutationMatrix });
       stats = result.stats;
+      activeMeasure = { ...result.stats.measure };
+      const savedMeasure = currentMeasureFor(source);
+      if (savedMeasure) activeMeasure = { ...activeMeasure, ...savedMeasure };
+      rememberMeasure(source, activeMeasure);
+      const domains = cacheForDataset(edgeDomainByDataset, source);
+      const domainKey = measureCacheKey(activeMeasure);
+      if (!domains.has(domainKey)) {
+        if (activeMeasure.mixed) {
+          const nodeSource = new Map(result.graph.nodes.map((node) => [node.key, node.attributes.sourceIndex]));
+          const valuesBySource = new Map();
+          result.graph.edges.forEach((edge) => {
+            const sourceIndex = nodeSource.get(edge.source);
+            if (!valuesBySource.has(sourceIndex)) valuesBySource.set(sourceIndex, []);
+            valuesBySource.get(sourceIndex).push(edge.attributes.weight);
+          });
+          domains.set(domainKey, new Map([...valuesBySource].map(([index, values]) => [index, d3.extent(values)])));
+        } else {
+          const domain = d3.extent(result.graph.edges.map((edge) => edge.attributes.weight));
+          domains.set(domainKey, domain.every(Number.isFinite) ? domain : [0, 1]);
+        }
+      }
+      currentSource = source;
       stats.msnEdges = stats.edges;
       stats.networkType = "msn";
       stats.includeTies = includeTies;
@@ -467,6 +767,9 @@ export function msnWidget(container, datasets = [], options = {}) {
       metadata = metadataTables[Number(activeTable)]?.rows ?? rows;
       updateFields();
       updateAvailability();
+      syncMeasureControls();
+      syncLayoutControls(source);
+      updateCutoffControl();
       render();
     } catch (error) {
       if (!destroyed && token === request && error.name !== "AbortError") {
@@ -494,6 +797,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       return {...table, idColumns, idColumn, rows: parseMetadata(table.raw, { idColumn, sampleIds: allSampleIds })}; // parse the metadata using the selected ID column
     });
     const previous = control("metadata-table").value; // remember the previously selected table index
+    control("metadata-table").replaceChildren(new Option("No metadata", ""));
     metadataTables.forEach((table, i) =>
       control("metadata-table").add(new Option(table.name, String(i))),
     );
@@ -694,6 +998,11 @@ export function msnWidget(container, datasets = [], options = {}) {
     const details = document.createElement("p");
     details.textContent = `${node.frequency ?? node.sampleIds.length} samples / ${((node.missingRate ?? 0) * 100).toFixed(1)}% missing sites`;
     content.append(details);
+    if (Number.isFinite(stats?.variantSites)) {
+      const variants = document.createElement("p");
+      variants.textContent = `Variant sites: ${stats.variantSites}`;
+      content.append(variants);
+    }
 
     const ids = document.createElement("p");
     ids.className = "msnw-ids";
@@ -804,31 +1113,55 @@ export function msnWidget(container, datasets = [], options = {}) {
       .on("dblclick", (event, d) => {
         event.stopPropagation();
         showPopup(d, clusterOf(d));
+      })
+      .on("keydown", (event, d) => {
+        if (event.key === " " || event.key === "Spacebar") {
+          event.preventDefault();
+          event.stopPropagation();
+          select(d, idsOf(d));
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          showPopup(d, clusterOf(d));
+        }
       });
   }
 
   // map edge weights to colors using a linear scale from the palette
-  function colorForEdge(weight) {
-    const [minimum, maximum] = edgeDomain;
+  function edgeDomainForLink(link) {
+    if (!(edgeDomain instanceof Map)) return edgeDomain;
+    const sourceId = typeof link.source === "object" ? link.source.id : link.source;
+    const sourceIndex = graph?.getNodeAttribute(sourceId, "sourceIndex");
+    return edgeDomain.get(sourceIndex) ?? [0, 1];
+  }
+
+  function colorForEdge(weight, link) {
+    const [minimum, maximum] = edgeDomainForLink(link);
     const normalized = maximum === minimum ? 0.5 : (weight - minimum) / (maximum - minimum);
     return EDGE_COLOR(Math.max(0, Math.min(1, normalized)));
   }
 
   function edgeLabel(link) {
-    if (usesMutationLabels() && Number.isFinite(link.mutationCount)) {
-      return String(link.mutationCount);
+    if (activeMeasure.mixed) return "";
+    if (stats?.kind === "matrix") {
+      return formatMeasureValue(activeMeasure.type === "similarity" ? 1 - link.weight : link.weight);
     }
-    return (1 - link.weight).toFixed(3);
+    return formatMeasureValue(link.weight);
   }
 
   const usesMutationLabels = () => edgeDisplay === "mutations" && canShowMutationCounts;
-  const showMutationHashes = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount) && link.mutationCount <= 10;
-  const showMutationCountLabel = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount) && link.mutationCount > 10;
+  const showMutationHashes = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount);
+  const showMutationCountLabel = (link) => showMutationHashes(link) && link.mutationCount > 10;
+  const showMutationNumber = (link) => false;
 
   function positionEdgeHashes(selection) {
     selection.attr("transform", (link) => {
-      const angle = Math.atan2(link.target.y - link.source.y, link.target.x - link.source.x) * 180 / Math.PI;
-      return `translate(${(link.source.x + link.target.x) / 2},${(link.source.y + link.target.y) / 2}) rotate(${angle})`;
+      const { source, target } = link;
+      if (![source.x, source.y, target.x, target.y].every(Number.isFinite)) {
+        return null;
+      }
+      const angle = Math.atan2(target.y - source.y, target.x - source.x) * 180 / Math.PI;
+      return `translate(${(source.x + target.x) / 2},${(source.y + target.y) / 2}) rotate(${angle})`;
     }).selectAll("line").attr("x1", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("x2", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("y1", -4).attr("y2", 4);
   }
 
@@ -852,11 +1185,17 @@ export function msnWidget(container, datasets = [], options = {}) {
     const display = deriveMixedDisplayGraph({ graph, hidden, distanceCutoff, globalExpanded: view === "full", overrides: clusterExpansion });
     clusters = display.clusters;
     rendered = display.rendered;
-    edgeDomain = d3.extent(rendered.links, (link) => link.weight);
-    if (!Number.isFinite(edgeDomain[0])) {
+    const domains = cacheForDataset(edgeDomainByDataset, currentSource);
+    edgeDomain = domains.get(measureCacheKey(activeMeasure)) ?? d3.extent(graph?.edges().map((key) => graph.getEdgeAttribute(key, "weight")) ?? []);
+    if (Array.isArray(edgeDomain) && !Number.isFinite(edgeDomain[0])) {
       edgeDomain = [0, 1];
     }
     boundaries = display.boundaries.filter((node) => node.expanded);
+  }
+
+  function normalizedEdgeWeight(weight, link) {
+    const [minimum, maximum] = edgeDomainForLink(link);
+    return maximum === minimum ? 0.5 : Math.max(0, Math.min(1, (weight - minimum) / (maximum - minimum)));
   }
 
   function restoreCachedPositions() {
@@ -915,7 +1254,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   function renderLinks() {
     const mutationMode = usesMutationLabels();
     const links = linkLayer.selectAll("line").data(rendered.links, (d) => d.id).join("line")
-      .attr("stroke", mutationMode ? "#51646a" : (d) => colorForEdge(d.weight)).attr("stroke-width", mutationMode ? 1.5 : (d) => 1 + (1 - d.weight) * 3)
+      .attr("stroke", (d) => colorForEdge(d.weight)).attr("stroke-width", (d) => 1 + (1 - d.weight) * 3)
       .attr("stroke-dasharray", (d) => {
         if (mutationMode) {
           return null;
@@ -934,7 +1273,11 @@ export function msnWidget(container, datasets = [], options = {}) {
         }
         return 1;
       });
-    links.selectAll("title").data((d) => [d]).join("title").text((d) => usesMutationLabels() && Number.isFinite(d.mutationCount) ? `Differentiating mutations: ${edgeLabel(d)}` : `Similarity: ${edgeLabel(d)}`);
+    links.selectAll("title").data((d) => [d]).join("title").text((d) => stats?.kind === "matrix" && activeMeasure.mixed
+        ? "Mixed distance measures; edge values are not directly comparable"
+      : stats?.kind === "matrix"
+        ? `${activeMeasure.title}: ${formatMeasureValue(activeMeasure.type === "similarity" ? 1 - d.weight : d.weight)}`
+        : `${activeMeasure.title}: ${edgeLabel(d)}${usesMutationLabels() && Number.isFinite(d.mutationCount) ? `; differing bases: ${d.mutationCount}` : ""}`);
 
     const edgeLabels = linkLayer.selectAll(".msnw-edge-label").data(rendered.links, (d) => d.id).join("text").attr("class", "msnw-edge-label").attr("text-anchor", "middle")
       .attr("dominant-baseline", "central").attr("font-size", 8).attr("font-family", "sans-serif").attr("fill", "#51646a").attr("stroke", "#fff").attr("stroke-width", 2.5)
@@ -1004,10 +1347,23 @@ export function msnWidget(container, datasets = [], options = {}) {
 
   // manually verified
   function createSimulation() {
+    const layout = layoutSettingsFor(currentSource);
+    const charge = d3.forceManyBody()
+      .strength(-layout.strength)
+      .distanceMax(layout.maxDistance ?? Infinity);
     simulation = d3
       .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 60 + d.weight * 400).strength(0.65))
       .force("charge", d3.forceManyBody().strength(-180)).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
-      .force("x", d3.forceX(width / 2).strength(0.005)).force("y", d3.forceY(height / 2).strength(0.005))
+      .force("bounds", () => {
+        const minimumZoom = zoom.scaleExtent()[0]; // ensure that nodes stay within the visible area of the SVG, accounting for zoom level and node radius
+        const xInset = width * (1 - 1 / minimumZoom) / 2;
+        const yInset = height * (1 - 1 / minimumZoom) / 2;
+        rendered.nodes.forEach((node) => {
+          const padding = radius(node) + 14;
+          node.x = Math.max(xInset + padding, Math.min(width - xInset - padding, node.x));
+          node.y = Math.max(yInset + padding, Math.min(height - yInset - padding, node.y));
+        });
+      });
   }
 
   // manually verified
@@ -1071,7 +1427,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     boundarySelection.call(drag);
   }
 
-  function render({ transitionFrom = null } = {}) {
+  function render({ transitionFrom = null, refreshLayout: freshLayout = false } = {}) {
     if (!graph || destroyed) {
       return;
     }
@@ -1083,8 +1439,13 @@ export function msnWidget(container, datasets = [], options = {}) {
     simulation?.stop();
     dragging = false;
     deriveDisplayGraph();
-    restoreCachedPositions();
-    const transitionStarts = computeTransitionStarts(transitionFrom);
+    if (freshLayout) {
+      positions.clear();
+      seedRefreshPositions(rendered.nodes);
+    } else {
+      restoreCachedPositions();
+    }
+    const transitionStarts = computeTransitionStarts(freshLayout ? null : transitionFrom);
     renderBoundaries();
     const { links, edgeLabels, edgeHashes } = renderLinks();
     renderNodes();
@@ -1159,13 +1520,18 @@ export function msnWidget(container, datasets = [], options = {}) {
     attachDragBehavior();
     updateAvailability();
     find('[data-action="unhide"]').disabled = !hidden.size;
-    find('[data-value="distance-cutoff"]').textContent = distanceCutoff.toFixed(3);
+    updateCutoffControl();
     updateSelection();
     updateLegends();
     autoFit();
     find('[data-action="unhide"]').disabled = !hidden.size && !excludedSampleIds.size;
     find('[data-action="unhide"]').textContent = excludedSampleIds.size ? "Restore original network" : "Unhide all";
     find('[data-action="recalculate-hidden"]').disabled = !hidden.size || excludedSampleIds.size > 0;
+  }
+
+  function refreshCurrentLayout() {
+    if (!graph || destroyed) return;
+    render({ refreshLayout: true });
   }
 
   const makeLegendSvg = (width, height, aria, attrs = {}) => {
@@ -1240,31 +1606,30 @@ export function msnWidget(container, datasets = [], options = {}) {
       sizeLegend.append("circle").attr("cx", currentX).attr("cy", 43).attr("r", r).attr("data-base-radius", r).attr("fill", "#dcece7").attr("stroke", "#287b78");
       sizeLegend.append("text").attr("data-frequency", frequency).attr("x", currentX).attr("y", 85).attr("text-anchor", "middle").attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(frequency);
     });
-    const edgeLegend = makeLegendSvg(180, 80, usesMutationLabels() ? "Mutation differences shown as hash marks" : "Edge similarity and branch darkness");
-    appendLegendTitle(edgeLegend, usesMutationLabels() ? "mutation differences" : "edge similarity");
-    edgeLegendDrawing = edgeLegend.append("g").node();
-    if (usesMutationLabels()) {
-      [{ x: 18, count: 1 }, { x: 78, count: 5 }, { x: 138, count: 10 }].forEach(({ x, count }) => {
-        const group = d3.select(edgeLegendDrawing).append("g").attr("transform", `translate(${x},43)`);
-        group.append("line").attr("x1", -18).attr("x2", 18).attr("stroke", "#51646a").attr("stroke-width", 1.5);
-        for (let i = 0; i < count; i++) {
-          const offset = (i - (count - 1) / 2) * 4;
-          group.append("line").attr("x1", offset).attr("x2", offset).attr("y1", -4).attr("y2", 4).attr("stroke", "#51646a").attr("stroke-width", 1.2).attr("stroke-linecap", "round");
-        }
-        group.append("text").attr("x", 0).attr("y", 27).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "#6b8085").text(count === 10 ? "10+" : count);
-      });
-    } else {
-      const [minimumEdge, maximumEdge] = edgeDomain;
-      const edgeColor = (position) => EDGE_COLOR(1 - position);
-      [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
-        const dissimilarity = minimumEdge + position * (maximumEdge - minimumEdge);
-        d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
-      });
-      d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text((1 - maximumEdge).toFixed(3));
-      d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text((1 - minimumEdge).toFixed(3));
-    }
+    const matrixMeasure = stats?.kind === "matrix";
+    const mixedMeasure = Boolean(activeMeasure.mixed);
+    const legendTitleText = activeMeasure.title || (activeMeasure.type === "similarity" ? "Similarity" : "Distance");
+    const legendUnit = activeMeasure.unit ? ` (${activeMeasure.unit})` : "";
+    const legendDescription = mixedMeasure
+      ? "Mixed distance measures; colors scaled independently per component"
+      : `${matrixMeasure && activeMeasure.type === "similarity" ? "Edge similarity" : "Edge distance"}: ${legendTitleText}${legendUnit}`;
+    const similarityLegend = makeLegendSvg(240, 80, legendDescription);
+    appendLegendTitle(similarityLegend, mixedMeasure ? "Mixed measures" : `${legendTitleText}${legendUnit}`);
+    const [minimumEdge, maximumEdge] = edgeDomain;
+    const edgeColor = (position) => EDGE_COLOR(1 - position);
+    edgeLegendDrawing = similarityLegend.append("g").node();
+
+    [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
+      const dissimilarity = minimumEdge + position * (maximumEdge - minimumEdge);
+      d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
+    });
+
+    const lowLabel = mixedMeasure ? "Mixed" : formatMeasureValue(activeMeasure.type === "similarity" ? 1 - maximumEdge : minimumEdge);
+    const highLabel = mixedMeasure ? "Mixed" : formatMeasureValue(activeMeasure.type === "similarity" ? 1 - minimumEdge : maximumEdge);
+    d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(lowLabel);
+    d3.select(edgeLegendDrawing).append("text").attr("x", 224).attr("y", 70).attr("font-size", 10).attr("text-anchor", "end").attr("font-family", "sans-serif").attr("fill", "#6b8085").text(highLabel);
     sizeLegendNode = sizeLegend.node();
-    element.append(sizeLegendNode, edgeLegend.node());
+    element.append(sizeLegendNode, similarityLegend.node());
     scaleSizeLegend(d3.zoomTransform(svg.node()).k);
   }
 
@@ -1339,11 +1704,29 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
 
   function setDistanceCutoff(value) {
+    if (activeMeasure.mixed) {
+      throw new Error("A shared distance cutoff is unavailable for combined datasets with mixed measures.");
+    }
+    const numericValue = Number(value);
+    if (!Number.isFinite(numericValue) || numericValue < 0) {
+      throw new Error("Distance cutoff must be a finite nonnegative number.");
+    }
     const transitionFrom = snapshotRenderedNodes();
-    control("distance-cutoff").value = value;
-    distanceCutoff = Number(control("distance-cutoff").value);
-    find('[data-value="distance-cutoff"]').textContent = distanceCutoff.toFixed(3);
+    distanceCutoff = numericValue;
+    if (currentSource) cacheForDataset(cutoffByDataset, currentSource).set(measureCacheKey(activeMeasure), distanceCutoff);
+    updateCutoffControl();
     render({ transitionFrom });
+  }
+
+  function setThreshold(similarity) {
+    if (!supportsSimilarityThresholdCompatibility()) {
+      throw new Error("setThreshold() is only available for bounded proportion or similarity measures; use setDistanceCutoff() for count or unbounded distance measures.");
+    }
+    const value = Number(similarity);
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new Error("Similarity threshold must be between 0 and 1.");
+    }
+    return setDistanceCutoff(1 - value);
   }
 
   function rebuildReticulation() {
@@ -1449,6 +1832,9 @@ export function msnWidget(container, datasets = [], options = {}) {
       case "fit":
         fit();
         break;
+      case "refresh-layout":
+        refreshCurrentLayout();
+        break;
       case "export":
         run(runExportPlot(control("export-format").value, exportContext));
         break;
@@ -1515,9 +1901,9 @@ export function msnWidget(container, datasets = [], options = {}) {
     if (name === "tau") {
       setTau(event.target.value);
     }
-    if (name === "edge-display") {
-      edgeDisplay = event.target.value;
-      render();
+    if (["measure-mode", "measure-title", "measure-unit"].includes(name)) {
+      updateNetworkMeasure(name, event.target.value);
+      return;
     }
     if (name === "dataset" && event.target.value !== "") {
       run(load(datasetList[Number(event.target.value)]));
@@ -1612,11 +1998,28 @@ export function msnWidget(container, datasets = [], options = {}) {
       event.target.value = "";
     }
   });
-  control("distance-cutoff").addEventListener("input", (event) => setDistanceCutoff(Number(event.target.value)));
+  control("distance-cutoff").addEventListener("input", (event) => {
+    const value = Number(event.target.value);
+    setDistanceCutoff(stats?.kind === "matrix" && activeMeasure.type === "similarity" ? 1 - value : value);
+  });
   control("zoom").addEventListener("input", (event) => svg.call(zoom.scaleTo, Number(event.target.value)));
   root.addEventListener("input", (event) => {
-    if (event.target.matches('[data-control="tau"]')) {
-      setTau(event.target.value);
+    if (["repulsion-strength", "repulsion-distance"].includes(event.target.dataset.control)) {
+      const name = event.target.dataset.control;
+      const input = event.target;
+      const minimum = Number(input.min);
+      const maximum = Number(input.max);
+      const step = Number(input.step) || 1;
+      const value = Math.max(minimum, Math.min(maximum, minimum + Math.round((Number(input.value) - minimum) / step) * step));
+      input.value = String(value);
+      const layout = layoutSettingsFor(currentSource);
+      if (name === "repulsion-strength") {
+        layout.strength = value;
+      } else {
+        layout.maxDistance = value === maximum ? null : value;
+      }
+      syncLayoutControls();
+      applyLayoutSettings();
     }
     if (event.target.matches("[data-palette-stop]")) {
       updatePaletteStopButtons();
@@ -1650,17 +2053,17 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
   resize.observe(find(".msnw-plot"));
   setView(view);
-  find('[data-value="distance-cutoff"]').textContent = distanceCutoff.toFixed(3);
+  updateCutoffControl();
   const ready = datasetList.length ? load(datasetList[0]) : Promise.resolve();
   if (datasetList.length) {
     control("dataset").value = "0";
   }
   // load() reports its own failures; this suppresses the unused promise rejection.
   ready.catch(() => {});
-  return { ready, load, setMetadata, setDistanceCutoff, setTau, setIncludeTies, setIncludeReticulations, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
+  return { ready, load, setMetadata, setDistanceCutoff, setTau, setIncludeTies, setIncludeReticulations, setThreshold, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
     getState: () => {
       const group = groupChoices[Number(control("group-value").value)];
-      return { threshold: 1 - distanceCutoff, distanceCutoff, includeTies, includeReticulations, tau, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
+      return { threshold: supportsSimilarityThresholdCompatibility() ? 1 - distanceCutoff : null, distanceCutoff, includeTies, includeReticulations, tau, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
     },
     destroy() {
       destroyed = true;

@@ -6,14 +6,18 @@ export default defineConfig(({ mode }) => ({
     outDir: 'dist-lib',
     copyPublicDir: false,
     minify: 'terser',
+    license: { fileName: 'THIRD_PARTY_LICENSES.md' },
     lib: { 
       entry: 'src/index.js', 
       name:'msnwidget',
       formats: ['es', 'iife', 'umd'], 
       fileName: (format) => `msnwidget.${format}.min.js`, 
+      cssFileName: 'msnwidget',
     },
-    rolldownOptions: { 
-      external: ['d3', 'graphology', '@gmod/vcf', 'fflate', 'jspdf', 'svg2pdf.js'] 
+    rolldownOptions: {
+      // The browser distributions must not depend on separately loaded npm
+      // packages or chunks (notably the dynamic PDF-export imports).
+      output: { codeSplitting: false },
     }
   } : {},
 }));

@@ -43,8 +43,8 @@ function validateDistanceMatrix(samples, matrix) {
     for (let j = i + 1; j < n; j++) {
       const value = matrix[i * n + j];
       const reverse = matrix[j * n + i];
-      if (!Number.isFinite(value) || value < 0 || value > 1 || !Number.isFinite(reverse) || reverse < 0 || reverse > 1 || Math.abs(value - reverse) > 1e-10) {
-        throw new Error("Expected a symmetric normalized dissimilarity matrix.");
+      if (!Number.isFinite(value) || value < 0 || !Number.isFinite(reverse) || reverse < 0 || Math.abs(value - reverse) > 1e-10) {
+        throw new Error("Expected a symmetric finite nonnegative distance matrix.");
       }
     }
   }
@@ -78,8 +78,7 @@ export function packDNA(sequence) {
   return { packed, valid, length: sequence.length };
 }
 
-// compute the proportion of mismatches between two packed DNA sequences, ignoring missing sites
-export function distancePacked(a, b) {
+function distancePackedDetails(a, b) {
   // Keep this boundary safe because distancePacked is also exported as a core helper.
   if (a.length !== b.length) {
     throw new Error("Packed sequences must have equal lengths.");
@@ -95,17 +94,26 @@ export function distancePacked(a, b) {
   if (!compared) {
     throw new Error("A sample pair has no jointly called sites.");
   }
-  return mismatches / compared;
+  return { differences: mismatches, compared };
+}
+
+// Compute a proportion of mismatches between packed sequences, ignoring missing sites.
+export function distancePacked(a, b) {
+  const { differences, compared } = distancePackedDetails(a, b);
+  return differences / compared;
 }
 
 // remove this and just use buildDistanceDetails()
-export function buildDistanceMatrix(samples, metric = "bitwise") {
-  return buildDistanceDetails(samples, metric).matrix;
+export function buildDistanceMatrix(samples, metric = "bitwise", options = {}) {
+  return buildDistanceDetails(samples, metric, options).matrix;
 }
 
-export function buildDistanceDetails(samples, metric = "bitwise") {
+export function buildDistanceDetails(samples, metric = "bitwise", { mode = "proportion" } = {}) {
   validateSamples(samples);
   assertMetric(metric);
+  if (!["count", "proportion"].includes(mode)) {
+    throw new Error('Sequence measure mode must be "count" or "proportion".');
+  }
   const n = samples.length;
   const alignment = samples[0].sequence !== undefined;
   if (alignment && samples.some((s) => /[^ACGTNRYWSKMBDHV?.-]/i.test(s.sequence))) {
@@ -125,15 +133,16 @@ export function buildDistanceDetails(samples, metric = "bitwise") {
     packed = sequences.map(packDNA);
   }
   const matrix = new Float64Array(n * n);
-  const mutationMatrix = new Float64Array(n * n);
+  const differenceCountMatrix = new Float64Array(n * n);
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
-      let distance;
-        if (packed) {
-        distance = distancePacked(packed[i], packed[j]);
+      let differences;
+      let compared;
+      if (packed) {
+        ({ differences, compared } = distancePackedDetails(packed[i], packed[j]));
       } else {
-        let compared = 0;
-        let mismatches = 0;
+        compared = 0;
+        differences = 0;
         for (let k = 0; k < sequences[i].length; k++) {
           const a = sequences[i][k], b = sequences[j][k];
           if (a == null || b == null || (alignment && (MISSING.test(a) || MISSING.test(b)))) {
@@ -141,44 +150,50 @@ export function buildDistanceDetails(samples, metric = "bitwise") {
           }
           compared++;
           if (a !== b) {
-            mismatches++;
+            differences++;
           }
         }
         if (!compared)
           throw new Error(
             `No jointly called sites between ${samples[i].id} and ${samples[j].id}.`,
           );
-        distance = mismatches / compared;
       }
+      const distance = mode === "count" ? differences : differences / compared;
       matrix[i * n + j] = matrix[j * n + i] = distance;
-      let mutations = 0;
-      for (let k = 0; k < sequences[i].length; k++) {
-        const a = sequences[i][k], b = sequences[j][k];
-        if (a == null || b == null || (alignment && (MISSING.test(a) || MISSING.test(b)))) {
-          continue;
-        }
-        if (a !== b) {
-          mutations++;
-        }
-      }
-      mutationMatrix[i * n + j] = mutationMatrix[j * n + i] = mutations;
+      differenceCountMatrix[i * n + j] = differenceCountMatrix[j * n + i] = differences;
     }
   }
-  return { matrix, mutationMatrix, canShowMutationCounts: true };
+  return {
+    matrix,
+    differenceCountMatrix,
+    mutationMatrix: alignment ? differenceCountMatrix : null,
+    canShowDifferenceCounts: true,
+    canShowMutationCounts: alignment,
+    measure: {
+      type: "distance",
+      mode,
+      title: alignment
+        ? mode === "count" ? "Different bases" : "Difference proportion"
+        : mode === "count" ? "Different genotype calls" : "Genotype-call proportion",
+      unit: mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion",
+    },
+  };
 }
 
-export function graphFromDistanceMatrix(samples, matrix, { maxWeight = 1, mutationMatrix = null } = {}) {
+export function graphFromDistanceMatrix(samples, matrix, { maxWeight = Infinity, mutationMatrix = null, connectivityMatrix = null, includeSimilarity = true } = {}) {
   validateSamples(samples);
   validateDistanceMatrix(samples, matrix);
+  if (connectivityMatrix) validateConnectivityMatrix(samples, connectivityMatrix);
   const n = samples.length;
   const graph = new Graph({ type: "undirected" });
   samples.forEach(({ id, ...attrs }) => graph.addNode(id, { ...attrs, id }));
   forEachMatrixPair(n, (i, j) => {
+    if (connectivityMatrix && !connectivityMatrix[i * n + j]) return;
     const weight = matrix[i * n + j];
-    if (weight > maxWeight) {
+    if (!Number.isFinite(weight) || weight > maxWeight) {
       return;
     }
-    const attributes = { weight, similarity: 1 - weight };
+    const attributes = { weight, ...(includeSimilarity ? { similarity: 1 - weight } : {}) };
     if (mutationMatrix) {
       attributes.mutationCount = mutationMatrix[i * n + j];
     }
@@ -266,13 +281,35 @@ function primFromAccessors(nodeIds, getWeight, getEdgeAttributes) {
   return { mst };
 }
 
-export function computeMSNFromDistanceMatrix(samples, matrix, { mutationMatrix = null } = {}) {
+function validateConnectivityMatrix(samples, connectivityMatrix) {
+  const n = samples.length;
+  if (!connectivityMatrix || connectivityMatrix.length !== n * n) {
+    throw new Error("Connectivity matrix size does not match samples.");
+  }
+  for (let i = 0; i < n; i++) {
+    if (connectivityMatrix[i * n + i] !== 1) {
+      throw new Error("Connectivity matrix diagonal must be connected.");
+    }
+    for (let j = i + 1; j < n; j++) {
+      const connected = connectivityMatrix[i * n + j];
+      const reverse = connectivityMatrix[j * n + i];
+      if (![0, 1].includes(connected) || connected !== reverse) {
+        throw new Error("Connectivity matrix must be symmetric and contain only 0 or 1.");
+      }
+    }
+  }
+}
+
+function computeMSNFromDistanceMatrixInternal(samples, matrix, { includeTies = false, mutationMatrix = null, differenceCountMatrix = mutationMatrix, includeSimilarity = false, connectivityMatrix = null } = {}) {
   validateSamples(samples);
   validateDistanceMatrix(samples, matrix);
+  if (connectivityMatrix) validateConnectivityMatrix(samples, connectivityMatrix);
   const n = samples.length;
   const ids = samples.map((sample) => sample.id);
   const indexById = new Map(ids.map((id, index) => [id, index]));
-  const weightAt = (i, j) => matrix[i * n + j];
+  const weightAt = (i, j) => connectivityMatrix && !connectivityMatrix[i * n + j]
+    ? Infinity
+    : matrix[i * n + j];
   return primFromAccessors(
     ids,
     (source, target) => weightAt(indexById.get(source), indexById.get(target)),
@@ -280,7 +317,10 @@ export function computeMSNFromDistanceMatrix(samples, matrix, { mutationMatrix =
       node: (id) => ({ ...samples[indexById.get(id)] }),
       edge: (source, target) => {
         const weight = weightAt(indexById.get(source), indexById.get(target));
-        const attributes = { weight, similarity: 1 - weight };
+        const attributes = { weight, ...(includeSimilarity ? { similarity: 1 - weight } : {}) };
+        if (differenceCountMatrix) {
+          attributes.differenceCount = differenceCountMatrix[indexById.get(source) * n + indexById.get(target)];
+        }
         if (mutationMatrix) {
           attributes.mutationCount = mutationMatrix[indexById.get(source) * n + indexById.get(target)];
         }
@@ -319,6 +359,9 @@ export function addReticulationEdges(baseGraph, samples, matrix, { includeTies =
   const graph = new Graph({ type: "undirected" });
   baseGraph.forEachNode((id, attrs) => graph.addNode(id, { ...attrs }));
   baseGraph.forEachEdge((key, attrs, source, target) => graph.addUndirectedEdgeWithKey(key, source, target, { ...attrs }));
+  if (!matrix || matrix.length !== samples.length ** 2) {
+    return graph;
+  }
   const ids = samples.map((sample) => sample.id);
   const indexById = new Map(ids.map((id, index) => [id, index]));
   const maxEdge = Math.max(0, ...baseGraph.edges().map((edge) => baseGraph.getEdgeAttribute(edge, "weight")));
@@ -362,15 +405,17 @@ export function addReticulationEdges(baseGraph, samples, matrix, { includeTies =
   return graph;
 }
 
-export function clusterByThreshold(mst, similarity = 0.95) {
-  if (similarity < 0 || similarity > 1) {
-    throw new Error("Similarity threshold must be between 0 and 1.");
+export function computeMSNFromDistanceMatrix(samples, matrix, { includeTies = false, mutationMatrix = null, differenceCountMatrix = mutationMatrix, includeSimilarity = true, connectivityMatrix = null } = {}) {
+  return computeMSNFromDistanceMatrixInternal(samples, matrix, { includeTies, mutationMatrix, differenceCountMatrix, includeSimilarity, connectivityMatrix });
+}
+
+export function clusterByDistanceCutoff(mst, distanceCutoff = 0.05) {
+  if (!Number.isFinite(distanceCutoff) || distanceCutoff < 0) {
+    throw new Error("Distance cutoff must be a finite nonnegative number.");
   }
-  // union-find to identify connected components in the minimum spanning tree
   const uf = unionFind(mst.nodes());
-  // edges with weight <= 1 - similarity are considered connected
   forEachEdgeAttrs(mst, (attrs, source, target) => {
-    if (attrs.weight <= 1 - similarity) {
+    if (attrs.weight <= distanceCutoff + 1e-12) {
       uf.union(source, target);
     }
   });
@@ -382,6 +427,13 @@ export function clusterByThreshold(mst, similarity = 0.95) {
     clusters.set(id, roots.get(root));
   }
   return clusters;
+}
+
+export function clusterByThreshold(mst, similarity = 0.95) {
+  if (similarity < 0 || similarity > 1) {
+    throw new Error("Similarity threshold must be between 0 and 1.");
+  }
+  return clusterByDistanceCutoff(mst, 1 - similarity);
 }
 
 export function summarizeMetadata(records) {
@@ -553,18 +605,54 @@ function countComponents(graph) {
   return new Set(graph.nodes().map((id) => uf.find(id))).size;
 }
 
-function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds }) {
+function annotation(value, fallback, limit) {
+  if (typeof value !== "string") return fallback;
+  return value.trim().slice(0, limit) || fallback;
+}
+
+function sequenceMeasure(kind, requested = {}) {
+  const mode = requested.mode ?? "proportion";
+  if (!["count", "proportion"].includes(mode)) {
+    throw new Error('Sequence measure mode must be "count" or "proportion".');
+  }
+  const alignment = kind === "alignment";
+  return {
+    type: "distance",
+    mode,
+    title: annotation(requested.title, alignment
+      ? mode === "count" ? "Different bases" : "Difference proportion"
+      : mode === "count" ? "Different genotype calls" : "Genotype-call proportion", 120),
+    unit: annotation(requested.unit, mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion", 40),
+  };
+}
+
+function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds, measure }) {
   const parts = dataset.datasets.map((part) => {
     validateSamples(part.samples);
+    const kind = part.kind ?? (part.samples[0]?.sequence !== undefined ? "alignment" : part.samples[0]?.variants !== undefined ? "variants" : "matrix");
     let matrix;
-    if (part.kind === "matrix") {
+    let differenceCountMatrix = part.differenceCountMatrix ?? null;
+    let mutationMatrix = part.mutationMatrix ?? null;
+    let partMeasure;
+    if (kind === "matrix") {
       matrix = part.matrix;
+      partMeasure = { ...part.measure };
     } else {
-      matrix = buildDistanceMatrix(part.samples, metric);
+      const config = sequenceMeasure(kind, { ...measure, ...part.measure });
+      const details = buildDistanceDetails(part.samples, metric, { mode: config.mode });
+      matrix = details.matrix;
+      differenceCountMatrix = details.differenceCountMatrix;
+      mutationMatrix = details.mutationMatrix;
+      partMeasure = config;
     }
-    return { samples: part.samples, matrix };
+    return { samples: part.samples, matrix, differenceCountMatrix, mutationMatrix, measure: partMeasure, kind };
   });
   const combined = combineDistanceDatasets(parts);
+  const measures = parts.map((part) => part.measure ?? { type: "distance", title: "Distance", unit: "" });
+  const measureKeys = new Set(measures.map((measure, index) => JSON.stringify({ kind: parts[index].kind, ...measure })));
+  combined.measure = measureKeys.size === 1
+    ? measures[0]
+    : { type: "distance", title: "Mixed measures", unit: "", mixed: true };
   let metadataSources = dataset.metadata;
   if (metadataSources == null) {
     metadataSources = dataset.datasets.map((part) => part.metadata).filter((value) => value !== undefined);
@@ -578,8 +666,14 @@ function buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds }) {
     combined.samples.map((sample) => sample.id),
     combined.sampleIdMaps,
   );
+  const result = buildNetwork(combined, { metric, metadata: combinedMetadata, sampleIds, measure });
   return {
-    ...buildNetwork(combined, { metric, metadata: combinedMetadata, sampleIds }),
+    ...result,
+    // Infinity is an internal disconnection sentinel. Do not expose it in a
+    // matrix result where JSON serialization would silently turn it into null.
+    distanceMatrix: null,
+    genotypeDistanceMatrix: null,
+    stats: { ...result.stats, combinedKinds: [...new Set(parts.map((part) => part.kind))] },
     metadata: combinedMetadata,
   };
 }
@@ -637,7 +731,7 @@ function groupProfiles(samples, kind, metadataMap) {
       if (profile) {
         missing = [...profile].filter((value) => value == null || value === "N").length / profile.length;
       }
-      grouped.set(signature, { id: sample.id, sampleIds: [], records: [], frequency: 0, missingRate: missing, ...(profile ? { profile: [...profile] } : {}), ...(kind === "alignment" ? { sequence: profile } : kind === "variants" ? { variants: [...profile] } : {}) });
+      grouped.set(signature, { id: sample.id, sampleIds: [], records: [], frequency: 0, missingRate: missing, ...(sample.sourceIndex !== undefined ? { sourceIndex: sample.sourceIndex } : {}), ...(profile ? { profile: [...profile] } : {}), ...(kind === "alignment" ? { sequence: profile } : kind === "variants" ? { variants: [...profile] } : {}) });
       representatives.push(sample);
     }
     const node = grouped.get(signature);
@@ -667,9 +761,22 @@ function buildGenotypeMatrix(dataset, kind, representatives, matrixIndexes, orig
   return matrix;
 }
 
-export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metadataText, sampleIds } = {}) {
+function buildGenotypeConnectivityMatrix(dataset, matrixIndexes, originalSamples) {
+  if (!dataset.connectivityMatrix) return null;
+  const indexes = matrixIndexes ?? originalSamples.map((_, index) => index);
+  const n = originalSamples.length;
+  const connectivityMatrix = new Uint8Array(indexes.length ** 2);
+  for (let i = 0; i < indexes.length; i++) {
+    for (let j = 0; j < indexes.length; j++) {
+      connectivityMatrix[i * indexes.length + j] = dataset.connectivityMatrix[indexes[i] * n + indexes[j]];
+    }
+  }
+  return connectivityMatrix;
+}
+
+export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metadataText, sampleIds, measure } = {}) {
   if (Array.isArray(dataset.datasets)) {
-    return buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds });
+    return buildFromCombinedDatasets(dataset, { metric, metadata, sampleIds, measure });
   }
   let { samples, kind, sourceFormat } = dataset;
   validateSamples(samples);
@@ -713,13 +820,47 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
   if (kind !== "matrix") {
     samples = normalizeProfiles(samples, kind);
   }
+  const effectiveMeasure = kind === "matrix"
+    ? {
+      type: dataset.measure?.type ?? "distance",
+      title: annotation(dataset.measure?.title, dataset.measure?.type === "similarity" ? "Similarity" : "Distance", 120),
+      unit: annotation(dataset.measure?.unit, "", 40),
+      ...(dataset.measure?.mixed ? { mixed: true } : {}),
+      ...measure,
+      type: dataset.measure?.type ?? measure?.type ?? "distance",
+    }
+    : sequenceMeasure(kind, { ...measure, ...dataset.measure });
+  if (kind === "matrix") {
+    effectiveMeasure.title = annotation(effectiveMeasure.title, effectiveMeasure.type === "similarity" ? "Similarity" : "Distance", 120);
+    effectiveMeasure.unit = annotation(effectiveMeasure.unit, "", 40);
+  }
   const prepared = prepareMetadata(metadataRows, allSampleIds);
   // Identical called profiles are genotype nodes; missing sites are never imputed as A.
   const { nodes, representatives } = groupProfiles(samples, kind, prepared.metadataMap);
-  const genotypeMatrix = buildGenotypeMatrix(dataset, kind, representatives, matrixIndexes, originalSamples, metric);
+  const sequenceDetails = kind !== "matrix"
+    ? buildDistanceDetails(representatives, metric, { mode: effectiveMeasure.mode })
+    : null;
+  const genotypeMatrix = kind === "matrix"
+    ? buildGenotypeMatrix(dataset, kind, representatives, matrixIndexes, originalSamples, metric)
+    : sequenceDetails.matrix;
+  const connectivityMatrix = kind === "matrix"
+    ? buildGenotypeConnectivityMatrix(dataset, matrixIndexes, originalSamples)
+    : null;
   let mutationMatrix;
+  let differenceCountMatrix;
   let canShowMutationCounts = false;
+  let canShowDifferenceCounts = false;
   if (kind === "matrix") {
+    if (dataset.differenceCountMatrix || dataset.mutationMatrix) {
+      const indexes = matrixIndexes ?? originalSamples.map((_, index) => index);
+      differenceCountMatrix = new Float64Array(indexes.length ** 2);
+      for (let i = 0; i < indexes.length; i++) {
+        for (let j = 0; j < indexes.length; j++) {
+          const sourceCountMatrix = dataset.differenceCountMatrix ?? dataset.mutationMatrix;
+          differenceCountMatrix[i * indexes.length + j] = sourceCountMatrix[indexes[i] * originalSamples.length + indexes[j]];
+        }
+      }
+    }
     if (dataset.mutationMatrix) {
       const indexes = matrixIndexes ?? originalSamples.map((_, index) => index);
       mutationMatrix = new Float64Array(indexes.length ** 2);
@@ -730,12 +871,20 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
       }
     }
     canShowMutationCounts = Boolean(dataset.canShowMutationCounts && mutationMatrix);
+    canShowDifferenceCounts = Boolean(dataset.canShowDifferenceCounts && differenceCountMatrix);
   } else {
-    const details = buildDistanceDetails(representatives, metric);
-    mutationMatrix = details.mutationMatrix;
-    canShowMutationCounts = details.canShowMutationCounts;
+    differenceCountMatrix = sequenceDetails.differenceCountMatrix;
+    mutationMatrix = sequenceDetails.mutationMatrix;
+    canShowMutationCounts = sequenceDetails.canShowMutationCounts;
+    canShowDifferenceCounts = sequenceDetails.canShowDifferenceCounts;
   }
-  const { mst } = computeMSNFromDistanceMatrix(nodes, genotypeMatrix, { mutationMatrix });
+  const { mst } = connectivityMatrix
+    ? computeMSNFromDistanceMatrixInternal(nodes, genotypeMatrix, { mutationMatrix, differenceCountMatrix, connectivityMatrix })
+    : computeMSNFromDistanceMatrix(nodes, genotypeMatrix, {
+      mutationMatrix,
+      differenceCountMatrix,
+      includeSimilarity: kind !== "matrix" && effectiveMeasure.mode === "proportion",
+    });
   let variantSites;
   if (sourceFormat === "vcf") {
     variantSites = samples[0]?.variants.length;
@@ -749,7 +898,9 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
     distanceMatrix: genotypeMatrix,
     genotypeDistanceMatrix: genotypeMatrix,
     mutationMatrix,
+    differenceCountMatrix,
     canShowMutationCounts,
+    canShowDifferenceCounts,
     stats: {
       samples: samples.length,
       genotypes: nodes.length,
@@ -759,6 +910,7 @@ export function buildNetwork(dataset, { metric = "bitwise", metadata = [], metad
       allSampleIds,
       kind,
       sourceFormat,
+      measure: effectiveMeasure,
       variantSites,
       metric: networkMetric,
       algorithm: null,

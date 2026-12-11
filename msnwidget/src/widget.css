@@ -74,6 +74,7 @@
 .msnw-tabs { 
   display: flex; 
   gap: 20px; 
+  overflow-x: auto;
   max-height: 30px;
   padding: 4px 8px; 
   background: #f5f5f5; 
@@ -173,6 +174,25 @@
   align-items: center; 
   gap: 4px; 
   white-space: nowrap; 
+}
+
+.msnw-advanced-panel {
+  align-items: center;
+}
+
+.msnw-panel .msnw-range-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.msnw-range-control input[type=range] {
+  width: min(180px, 42vw);
+}
+
+.msnw-range-control output {
+  color: var(--ink-muted, #52676b);
+  font-variant-numeric: tabular-nums;
 }
 
 .msnw-panel select { 
@@ -560,7 +580,8 @@
 }
 
 @media (max-width: 650px) {
-  .msnw-tabs { gap: 12px; padding: 4px 6px; }
+  .msnw-tabs { gap: 8px; padding: 4px 6px; padding-right: 44px; }
+  .msnw-tabs button { flex: 0 0 auto; }
   .msnw-panel { gap: 6px; }
   .msnw-panel label { flex-wrap: wrap; }
   .msnw-floating { left: 6px; top: 6px; width: 190px; }

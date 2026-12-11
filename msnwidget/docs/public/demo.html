@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>msnwidget interactive demo</title>
+    <link rel="stylesheet" href="./widget/msnwidget.css">
+    <style>
+      html, body, #network { width: 100%; height: 100%; margin: 0; }
+      body { height: 100vh; height: 100dvh; overflow: hidden; }
+      #network { box-sizing: border-box; padding: 8px; }
+      #status { position: fixed; z-index: 10; inset: 8px auto auto 8px; padding: 6px 10px; border-radius: 4px; background: #fff; color: #842029; font: 14px sans-serif; }
+      #status:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="network"></div>
+    <div id="status" role="status" aria-live="polite"></div>
+    <script src="./widget/msnwidget.iife.min.js"></script>
+    <script>
+      const host = document.querySelector("#network");
+      const status = document.querySelector("#status");
+      const widget = window.msnwidget.msnWidget(host, {
+        name: "Four aligned samples",
+        fasta: ">sample_a\nACGTACGT\n>sample_b\nACGTTCGT\n>sample_c\nTCGTTCGT\n>sample_d\nTCGTACGT",
+        metadata: [
+          { id: "sample_a", population: "North", year: 2023 },
+          { id: "sample_b", population: "North", year: 2024 },
+          { id: "sample_c", population: "South", year: 2023 },
+          { id: "sample_d", population: "South", year: 2025 },
+        ],
+      }, { colorBy: "population" });
+      widget.ready.catch((error) => {
+        status.textContent = `The demo could not load: ${error.message}`;
+        console.error(error);
+      });
+      window.addEventListener("pagehide", () => widget.destroy(), { once: true });
+    </script>
+  </body>
+</html>
