@@ -119,8 +119,9 @@ test('built UMD is a standalone classic-script browser distribution', async ({ p
       return /setDistanceCutoff/.test(error.message);
     }
   })).toBe(true);
-  await page.locator('#host [data-control="measure-title"]').fill('Raw SNP distances');
-  await page.locator('#host [data-control="measure-title"]').dispatchEvent('change');
+  await page.locator('#host [data-control="measure-title"]').selectOption('Custom');
+  await page.locator('#host [data-control="measure-title-custom"]').fill('Raw SNP distances');
+  await page.locator('#host [data-control="measure-title-custom"]').dispatchEvent('change');
 
   for (const [format, signature] of [
     ['svg', '<svg'],

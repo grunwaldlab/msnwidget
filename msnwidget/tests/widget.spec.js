@@ -47,6 +47,50 @@ test('empty widgets reveal controls as data and metadata become available', asyn
   await expect(widget.locator('[data-control="metadata-id-column"]')).toBeEnabled();
 });
 
+test('measure metadata and edge-label presentation are independent controls', async ({ page }) => {
+  const data = page.locator('[data-panel="data"]');
+  const network = page.locator('[data-panel="network"]');
+  await expect(data.locator('[data-control="measure-mode"]')).toHaveCount(0);
+  await expect(data.locator('[data-control="measure-title"]')).toHaveValue('Proportion distance');
+  await expect(data.locator('[data-control="measure-title"] option')).toContainText(['Custom']);
+  await expect(data.locator('[data-control="measure-title-custom"]').locator('..')).toBeHidden();
+
+  await page.locator('[data-tab="network"]').click();
+  const edgeDisplay = network.locator('[data-control="edge-display"]');
+  await expect(edgeDisplay).toHaveValue('distance');
+  await expect(edgeDisplay.locator('option')).toHaveText(['Distance', 'Mutation']);
+  await expect(page.locator('.msnw-legends svg[aria-label="Proportion distance (proportion)"]')).toHaveCount(1);
+
+  await edgeDisplay.selectOption('mutation');
+  await expect(page.locator('.msnw-legends svg[aria-label="Mutation differences shown as hash marks"]')).toHaveCount(1);
+  await expect(page.locator('.msnw-edge-hashes line').first()).toBeVisible();
+
+  await page.locator('[data-tab="data"]').click();
+  await data.locator('[data-control="measure-title"]').selectOption('Custom');
+  await expect(data.locator('[data-control="measure-title-custom"]').locator('..')).toBeVisible();
+  await data.locator('[data-control="measure-title-custom"]').fill('Pairwise difference');
+  await data.locator('[data-control="measure-title-custom"]').dispatchEvent('change');
+  await expect(page.locator('.msnw-legends svg[aria-label="Mutation differences shown as hash marks"]')).toHaveCount(1);
+  await expect(edgeDisplay).toHaveValue('mutation');
+});
+
+test('floating controls and legends can collapse and expand', async ({ page }) => {
+  const floating = page.locator('.msnw-floating');
+  const legends = page.locator('.msnw-legends');
+  const floatingToggle = floating.locator('[data-action="toggle-floating"]');
+  const legendToggle = legends.locator('[data-action="toggle-legends"]');
+
+  await floatingToggle.click();
+  await expect(floating).toHaveClass(/is-collapsed/);
+  await floatingToggle.click();
+  await expect(floating).not.toHaveClass(/is-collapsed/);
+
+  await legendToggle.click();
+  await expect(legends).toHaveClass(/is-collapsed/);
+  await legendToggle.click();
+  await expect(legends).not.toHaveClass(/is-collapsed/);
+});
+
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => window.networkWidget.ready);
@@ -577,7 +621,7 @@ test('refresh layout safely handles a single-node network', async ({ page }) => 
 });
 
 test('edge legend presents selected difference-proportion values and normalized branch styling', async ({ page }) => {
-  const legend = page.locator('.msnw-legends svg[aria-label="Difference proportion (proportion)"]');
+  const legend = page.locator('.msnw-legends svg[aria-label="Proportion distance (proportion)"]');
   await expect(legend).toHaveCount(1);
   const [minimum, maximum] = await page.evaluate(() => {
     const graph = window.networkWidget.getGraph();
@@ -622,7 +666,7 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
     await window.sequenceMeasureWidget.ready;
   });
   const widget = page.locator('#sequence-measure-widget');
-  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('proportion');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('distance');
   await expect(widget.locator('[data-control="measure-title"]')).toBeVisible();
   await expect(widget.locator('fieldset')).toHaveCount(0);
   await expect(widget.getByText(/Count compares differing called bases/)).toHaveCount(0);
@@ -633,7 +677,7 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
       return [a, b].sort().join('-');
     }).sort();
   });
-  await widget.locator('[data-control="measure-mode"]').selectOption('count');
+  await widget.locator('[data-control="edge-display"]').selectOption('mutation');
   await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
   const countState = await page.evaluate(() => {
     const widget = window.sequenceMeasureWidget;
@@ -659,10 +703,9 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
   const vcf = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t1/1\t0/0\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/1\t0/1\t./.\n1\t3\t.\tG\tA\t.\tPASS\t.\tGT\t0/0\t0/0\t1/1';
   await page.evaluate(async (text) => window.sequenceMeasureWidget.load({ vcf: text }), vcf);
   await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.kind)).toBe('variants');
-  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('proportion');
-  await widget.locator('[data-control="measure-mode"]').selectOption('count');
-  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
-  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Different genotype calls');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('distance');
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('proportion');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Proportion distance');
   const vcfState = await page.evaluate(() => {
     const widget = window.sequenceMeasureWidget;
     const graph = widget.getGraph();
@@ -671,8 +714,8 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
       measure: widget.getState().stats.measure,
     };
   });
-  expect(vcfState.weights.every(Number.isInteger)).toBe(true);
-  expect(vcfState.measure.unit).toBe('genotype calls');
+  expect(vcfState.weights.some((value) => !Number.isInteger(value))).toBe(true);
+  expect(vcfState.measure.unit).toBe('proportion');
 });
 
 test('count-mode branch lengths stay bounded and decimal labels use three significant digits', async ({ page }) => {
@@ -688,7 +731,7 @@ test('count-mode branch lengths stay bounded and decimal labels use three signif
     window.branchScaleWidget.setDistanceCutoff(0.123456);
   });
   const widget = page.locator('#branch-scale-widget');
-  await expect(widget.locator('[data-control="measure-mode"]')).toHaveValue('count');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('mutation');
   await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0.123 bases');
   const line = widget.locator('.msnw-canvas line:has(> title)').first();
   await expect(line).toBeVisible();
@@ -703,7 +746,7 @@ test('count-mode branch lengths stay bounded and decimal labels use three signif
 
 test('automatic mutation differences render as edge hash marks', async ({ page }) => {
   await page.locator('[data-tab="network"]').click();
-  await page.locator('[data-control="edge-display"]').selectOption('mutations');
+  await page.locator('[data-control="edge-display"]').selectOption('mutation');
   const edgeData = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => ({
     title: line.querySelector('title').textContent,
   })));
@@ -757,12 +800,13 @@ test('samples-per-node legend scales with zoom and remains vertically stacked', 
   expect(zoomed.centers.at(-1) + zoomed.radii.at(-1)).toBeLessThan(initial.centers.at(-1) + initial.radii.at(-1));
   await page.locator('[data-control="zoom"]').evaluate(element => { element.value = '1.5'; element.dispatchEvent(new Event('input', { bubbles: true })); });
   const stackTransform = await page.locator('.msnw-legends').evaluate(element => getComputedStyle(element).transform);
-  const scale = Number(stackTransform.match(/^matrix\(([^,]+)/)?.[1] ?? 1);
-  expect(scale).toBeLessThan(1);
-  expect(scale).toBeGreaterThan(0);
+  expect(stackTransform).toBe('none');
+  const highZoom = await readSizeLegend();
+  expect(highZoom.width).toBeGreaterThan(initial.width);
+  expect(highZoom.height).toBeGreaterThan(initial.height);
   const stacked = await page.evaluate(() => {
     const size = document.querySelector('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]').getBoundingClientRect();
-    const edge = document.querySelector('.msnw-legends svg[aria-label="Difference proportion (proportion)"]').getBoundingClientRect();
+    const edge = document.querySelector('.msnw-legends svg[aria-label="Proportion distance (proportion)"]').getBoundingClientRect();
     return edge.top >= size.bottom;
   });
   expect(stacked).toBe(true);

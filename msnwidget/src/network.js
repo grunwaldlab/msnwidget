@@ -429,6 +429,7 @@ export function clusterByDistanceCutoff(mst, distanceCutoff = 0.05) {
   return clusters;
 }
 
+// TODO: condense with the above function
 export function clusterByThreshold(mst, similarity = 0.95) {
   if (similarity < 0 || similarity > 1) {
     throw new Error("Similarity threshold must be between 0 and 1.");
@@ -543,8 +544,7 @@ export function collapseToClusterGraph(mst, clusterMap) {
   return collapsed;
 }
 
-// Split genotype nodes for expanded display while preserving the MSN between
-// distinct profiles. Identical samples are joined at zero dissimilarity.
+// Split genotype nodes for expanded display while preserving the MSN between distinct profiles. Identical samples are joined at zero dissimilarity.
 export function expandToSampleGraph(mst) {
   const expanded = new Graph({ type: "undirected" });
   const representatives = new Map();

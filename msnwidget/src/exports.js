@@ -7,48 +7,71 @@ export function download(blob, extension) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function appendTextLegendItems(ctx, copy, addText) {
-  let x = 20, y = ctx.height + 66;
-  for (const item of ctx.find(".msnw-legends").children) {
+function appendOverlayLegends(ctx, copy) {
+  const box = ctx.find(".msnw-legends");
+  const boxRect = box.getBoundingClientRect();
+  const svgRect = ctx.svg.node().getBoundingClientRect();
+  const sx = ctx.width / svgRect.width;
+  const sy = ctx.height / svgRect.height;
+  const x = (boxRect.left - svgRect.left) * sx;
+  const y = (boxRect.top - svgRect.top) * sy;
+  const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  group.setAttribute("transform", `translate(${x} ${y})`);
+
+  const background = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  background.setAttribute("width", boxRect.width * sx);
+  background.setAttribute("height", boxRect.height * sy);
+  background.setAttribute("rx", 5);
+  background.setAttribute("fill", "#fffffff2");
+  background.setAttribute("stroke", "#ddd");
+  group.append(background);
+
+  for (const item of box.children) {
+    const rect = item.getBoundingClientRect();
+    const itemX = (rect.left - boxRect.left) * sx;
+    const itemY = (rect.top - boxRect.top) * sy;
+
     if (item.tagName.toLowerCase() === "svg") {
+      const clone = item.cloneNode(true);
+      clone.setAttribute("x", itemX);
+      clone.setAttribute("y", itemY);
+      clone.setAttribute("width", rect.width * sx);
+      clone.setAttribute("height", rect.height * sy);
+      group.append(clone);
       continue;
     }
-    const text = item.textContent;
-    const itemWidth = text.length * 7 + 30;
-    if (x + itemWidth > ctx.width - 20) {
-      x = 20;
-      y += 20;
-    }
+
     const swatch = item.querySelector("i");
     if (swatch) {
+      const swatchRect = swatch.getBoundingClientRect();
       const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      circle.setAttribute("cx", x + 4);
-      circle.setAttribute("cy", y - 4);
-      circle.setAttribute("r", 4);
-      circle.setAttribute("fill", swatch.style.background);
-      copy.append(circle);
+      circle.setAttribute("cx", (swatchRect.left + swatchRect.width / 2 - boxRect.left) * sx);
+      circle.setAttribute("cy", (swatchRect.top + swatchRect.height / 2 - boxRect.top) * sy);
+      circle.setAttribute("r", Math.min(swatchRect.width * sx, swatchRect.height * sy) / 2);
+      circle.setAttribute("fill", getComputedStyle(swatch).backgroundColor);
+      group.append(circle);
     }
-    addText(text, x + 14, y);
-    x += itemWidth;
-  }
-  return y;
-}
 
-function appendSvgLegends(ctx, copy, startY) {
-  let x = 20, y = startY;
-  for (const item of ctx.find(".msnw-legends").querySelectorAll("svg")) {
-    const itemWidth = Number(item.getAttribute("width"));
-    if (x + itemWidth > ctx.width - 20) {
-      x = 20;
-      y += 90;
+    const textNode = [...item.childNodes].find(
+      (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()
+    );
+    if (textNode) {
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      const textRect = range.getBoundingClientRect();
+      const style = getComputedStyle(item);
+      const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      text.setAttribute("x", (textRect.left - boxRect.left) * sx);
+      text.setAttribute("y", (textRect.top + textRect.height * 0.8 - boxRect.top) * sy);
+      text.setAttribute("font-size", parseFloat(style.fontSize) * sy);
+      text.setAttribute("font-family", style.fontFamily);
+      text.setAttribute("fill", style.color);
+      text.textContent = textNode.textContent.trim();
+      group.append(text);
     }
-    const legend = item.cloneNode(true);
-    legend.setAttribute("x", x);
-    legend.setAttribute("y", y);
-    copy.append(legend);
-    x += itemWidth + 10;
   }
-  return y;
+
+  copy.append(group);
 }
 
 export function snapshot(ctx) {
@@ -71,8 +94,8 @@ export function snapshot(ctx) {
     element.textContent = text;
     copy.append(element);
   };
-  const textY = appendTextLegendItems(ctx, copy, addText);
-  const y = appendSvgLegends(ctx, copy, textY + 20);
+  appendOverlayLegends(ctx, copy);
+  const y = ctx.height + 100;
   const totalHeight = Math.max(ctx.height + 100, y + 100);
   const outputWidth = Number(ctx.control("export-width").value), outputHeight = Number(ctx.control("export-height").value);
   if (outputWidth < 200 || outputWidth > 4096 || outputHeight < 200 || outputHeight > 4096) {

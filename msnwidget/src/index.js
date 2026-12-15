@@ -86,7 +86,6 @@ function addSourceToPayload(source, payload) {
 /*
  Current options:
  - metric: 'bitwise' or 'proportion' for FASTA/VCF
-  - algorithm: 'prim'
  - distance cutoff: starts at 0 and extends to the largest MSN edge difference
  - includeTies: false by default; tied edge handling follows algorithm
  - colorBy: initial color variable
@@ -115,6 +114,15 @@ export function msnWidget(container, datasets = [], options = {}) {
   const metadataIdColumnLabel = metadataIdColumnSelect.closest("label");
   const tabs = [...root.querySelectorAll("[data-tab]")];
   const floatingControls = find(".msnw-floating");
+  const floatingActions = find(".msnw-floating-actions");
+  const legendsCollapse = document.createElement("button");
+  legendsCollapse.type = "button";
+  legendsCollapse.className = "msnw-legend-collapse";
+  legendsCollapse.dataset.action = "toggle-legends";
+  legendsCollapse.setAttribute("aria-label", "Collapse legends");
+  legendsCollapse.title = "Collapse legends";
+  legendsCollapse.setAttribute("aria-expanded", "true");
+  legendsCollapse.innerHTML = '<span aria-hidden="true">⌃</span>';
   const legends = find(".msnw-legends");
   const emptyState = find(".msnw-empty");
 
@@ -127,11 +135,10 @@ export function msnWidget(container, datasets = [], options = {}) {
   const svg = d3.select(find(".msnw-canvas"));
   const layer = svg.append("g"), boundaryLayer = layer.append("g"), linkLayer = layer.append("g"), nodeLayer = layer.append("g");
   const lassoPath = svg.append("path").attr("fill", "#287b7820").attr("stroke", "#287b78").attr("stroke-width", 1.5).attr("pointer-events", "none");
-  const configuredDistanceCutoff = Number.isFinite(Number(options.distanceCutoff))
-      ? Number(options.distanceCutoff)
-      : null;
+  const configuredDistanceCutoff = Number.isFinite(Number(options.distanceCutoff)) ? Number(options.distanceCutoff) : null;
   const configuredThreshold = Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : null;
-  let graph = null, msnGraph = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = options.edgeDisplay === "mutations" ? "mutations" : "similarity", stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
+  
+  let graph = null, msnGraph = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = ["mutations", "mutation"].includes(options.edgeDisplay) ? "mutation" : ["similarity", "distance"].includes(options.edgeDisplay) ? "distance" : null, stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
     height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, hasLoadedNetwork = false, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
   let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
   let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null, activeMeasure = { type: "distance", title: "Sequence differences", unit: "" };
@@ -161,6 +168,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   const tauOutput = document.createElement("output");
   tauOutput.dataset.value = "tau";
   tauOutput.textContent = tau.toFixed(3);
+
   const tauSlider = document.createElement("input");
   tauSlider.type = "range";
   tauSlider.dataset.control = "tau";
@@ -170,15 +178,18 @@ export function msnWidget(container, datasets = [], options = {}) {
   tauSlider.value = String(tau);
   tauSlider.disabled = !includeReticulations;
   tauControl.append(tauOutput, tauSlider);
+
   const edgeControl = document.createElement("label");
-  edgeControl.textContent = "Edge labels ";
+  edgeControl.textContent = "Edge labels: ";
   const edgeSelect = document.createElement("select");
   edgeSelect.dataset.control = "edge-display";
-  edgeSelect.append(new Option("Similarity", "similarity"), new Option("Mutation counts / hash marks", "mutations"));
-  edgeSelect.value = options.edgeDisplay === "mutations" ? "mutations" : "similarity";
+   edgeSelect.append(new Option("Distance", "distance"), new Option("Mutation", "mutation"));
+   edgeSelect.value = edgeDisplay ?? "distance";
   edgeControl.append(edgeSelect);
   find('[data-panel="network"]').append(edgeControl);
-  floatingControls.append(clusterCutoffLabel, viewControls, tiesControl, reticulationControl, tauControl, recalculateControl, unhideControl);
+
+  floatingControls.append(clusterCutoffLabel, viewControls, tiesControl, reticulationControl, tauControl, floatingActions);
+  floatingActions.append(recalculateControl, unhideControl);
   let datasetList;
   if (Array.isArray(datasets)) {
     datasetList = datasets.map((dataset) => structuredClone(dataset));
@@ -192,7 +203,8 @@ export function msnWidget(container, datasets = [], options = {}) {
     if (!sizeLegendNode) {
       return;
     }
-    find(".msnw-legends").style.transform = scale > 1 ? `scale(${1 / scale})` : "";
+    // Grow only the node-size SVG. Other legends retain a stable visual size.
+    find(".msnw-legends").style.transform = "";
     const circles = [...sizeLegendNode.querySelectorAll("circle")], labels = [...sizeLegendNode.querySelectorAll("[data-frequency]")], radii = circles.map((circle) => Number(circle.dataset.baseRadius) * scale);
     const preferredGap = 16, horizontalMargin = Math.max(3, Math.min(18, 8 + (1 - scale) * 10)), titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
     const radiusTotal = radii.reduce((sum, radius) => sum + radius, 0);
@@ -455,9 +467,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     return {
       type: "distance",
       mode,
-      title: alignment
-        ? mode === "count" ? "Different bases" : "Difference proportion"
-        : mode === "count" ? "Different genotype calls" : "Genotype-call proportion",
+      title: alignment ? mode === "count" ? "Base difference" : "Proportion distance" : mode === "count" ? "Genotype difference" : "Proportion distance",
       unit: mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion",
     };
   }
@@ -550,26 +560,41 @@ export function msnWidget(container, datasets = [], options = {}) {
     const visible = Boolean(stats?.samples);
     setMeasureControlsVisible(visible);
     if (!visible) return;
-    const modeControl = control("measure-mode");
-    const sequenceMeasureActive = Boolean(activeMeasure.mode);
-    const alignmentMeasure = stats.kind === "alignment" || stats.combinedKinds?.length > 0 && stats.combinedKinds.every((kind) => kind === "alignment");
-    const choices = stats.kind === "matrix" && !sequenceMeasureActive
+    const titleControl = control("measure-title");
+    const defaults = activeMeasure.mode
+      ? [defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats()).title, activeMeasure.mode === "count" ? "Mutation count" : "Difference proportion"]
+      : ["Distance", "Similarity"];
+    const titleChoices = [...new Set([...defaults, "Custom"].filter(Boolean))];
+    titleControl.replaceChildren(...titleChoices.map((title) => new Option(title, title)));
+    const isPreset = titleChoices.includes(activeMeasure.title) && activeMeasure.title !== "Custom";
+    titleControl.value = isPreset ? activeMeasure.title : "Custom";
+    const customTitle = control("measure-title-custom");
+    customTitle.value = isPreset ? "" : activeMeasure.title ?? "";
+    customTitle.hidden = titleControl.value !== "Custom";
+    customTitle.closest("label").hidden = titleControl.value !== "Custom";
+    customTitle.disabled = Boolean(activeMeasure.mixed);
+    control("measure-unit").value = activeMeasure.unit ?? "";
+    titleControl.disabled = Boolean(activeMeasure.mixed);
+    control("measure-unit").disabled = Boolean(activeMeasure.mixed);
+    syncEdgeDisplayControl();
+  }
+
+  function syncEdgeDisplayControl() {
+    if (!stats?.samples) return;
+    const sequence = Boolean(activeMeasure.mode);
+    const choices = sequence
       ? [
-        { value: "distance", label: "Supplied distances" },
-        { value: "similarity", label: "Supplied similarities" },
+        { value: "distance", label: "Distance" },
+        ...(canShowMutationCounts ? [{ value: "mutation", label: "Mutation" }] : []),
       ]
       : [
-        { value: "count", label: alignmentMeasure ? "Different bases (count)" : "Different genotype calls (count)" },
-        { value: "proportion", label: alignmentMeasure ? "Different bases (proportion)" : "Different genotype calls (proportion)" },
+        { value: "distance", label: "Distance values" },
+        { value: "similarity", label: "Similarity values" },
       ];
-    modeControl.replaceChildren(...choices.map(({ value, label }) => new Option(label, value)));
-    modeControl.value = activeMeasure.mode ?? activeMeasure.type;
-    const canConvert = Boolean(matrix && matrixValues(matrix.matrix).every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
-    modeControl.disabled = Boolean(activeMeasure.mixed) || (stats.kind === "matrix" && !sequenceMeasureActive && !canConvert);
-    control("measure-title").value = activeMeasure.title === "Distance" || activeMeasure.title === "Similarity" ? "" : activeMeasure.title;
-    control("measure-unit").value = activeMeasure.unit ?? "";
-    control("measure-title").disabled = Boolean(activeMeasure.mixed);
-    control("measure-unit").disabled = Boolean(activeMeasure.mixed);
+    edgeSelect.replaceChildren(...choices.map(({ value, label }) => new Option(label, value)));
+    const selected = sequence ? edgeDisplay ?? (activeMeasure.mode === "count" ? "mutation" : "distance") : edgeDisplay === "similarity" ? "similarity" : activeMeasure.type;
+    edgeSelect.value = choices.some(({ value }) => value === selected) ? selected : choices[0].value;
+    edgeDisplay = sequence ? edgeSelect.value : edgeSelect.value;
   }
 
   function refreshMeasurePresentation() {
@@ -581,12 +606,17 @@ export function msnWidget(container, datasets = [], options = {}) {
 
   function updateNetworkMeasure(controlName, value) {
     const matrixData = matrixObjectFor(currentSource);
-    if (controlName === "measure-mode") {
+    if (controlName === "edge-display") {
+      const requestedMode = value === "mutation" ? "count" : value === "distance" ? "proportion" : value;
       if (activeMeasure.mode) {
-        if (value === activeMeasure.mode) return;
+        if (requestedMode === activeMeasure.mode) {
+          edgeDisplay = value;
+          render();
+          return;
+        }
         const settings = measureSettingsFor(currentSource);
-        const nextMeasure = settings.get(value) ?? defaultSequenceMeasure(value, sequenceKindForStats());
-        activeMeasure = { ...nextMeasure };
+        activeMeasure = { ...(settings.get(requestedMode) ?? defaultSequenceMeasure(requestedMode, sequenceKindForStats())) };
+        edgeDisplay = value;
         rememberMeasure(currentSource, activeMeasure);
         run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
         return;
@@ -613,11 +643,13 @@ export function msnWidget(container, datasets = [], options = {}) {
         title: isDefaultTitle ? nextType === "similarity" ? "Similarity" : "Distance" : activeMeasure.title,
       };
       rememberMeasure(currentSource, activeMeasure);
+      edgeDisplay = nextType === "similarity" ? "similarity" : "distance";
       run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
       return;
     }
     const defaults = defaultMeasureForCurrentMode();
-    if (controlName === "measure-title") activeMeasure.title = value.trim().slice(0, 120) || defaults.title;
+    if (controlName === "measure-title") activeMeasure.title = value === "Custom" ? control("measure-title-custom").value.trim().slice(0, 120) || defaults.title : value;
+    if (controlName === "measure-title-custom") activeMeasure.title = value.trim().slice(0, 120) || defaults.title;
     if (controlName === "measure-unit") activeMeasure.unit = value.trim().slice(0, 40) || defaults.unit;
     rememberMeasure(currentSource, activeMeasure);
     syncMeasureControls();
@@ -703,7 +735,11 @@ export function msnWidget(container, datasets = [], options = {}) {
       stats = result.stats;
       activeMeasure = { ...result.stats.measure };
       const savedMeasure = currentMeasureFor(source);
-      if (savedMeasure) activeMeasure = { ...activeMeasure, ...savedMeasure };
+      if (savedMeasure) {
+        activeMeasure = { ...activeMeasure, ...savedMeasure };
+      } else if (activeMeasure.mode) {
+        activeMeasure = { ...activeMeasure, ...defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats()) };
+      }
       rememberMeasure(source, activeMeasure);
       const domains = cacheForDataset(edgeDomainByDataset, source);
       const domainKey = measureCacheKey(activeMeasure);
@@ -1141,25 +1177,29 @@ export function msnWidget(container, datasets = [], options = {}) {
     return EDGE_COLOR(Math.max(0, Math.min(1, normalized)));
   }
 
+  function displaysSimilarity() {
+    return stats?.kind === "matrix" && activeMeasure.type === "similarity";
+  }
+
+  function displayedEdgeValue(weight) {
+    return displaysSimilarity() ? 1 - weight : weight;
+  }
+
   function edgeLabel(link) {
     if (activeMeasure.mixed) return "";
     if (stats?.kind === "matrix") {
       return formatMeasureValue(activeMeasure.type === "similarity" ? 1 - link.weight : link.weight);
     }
-    return formatMeasureValue(link.weight);
+    return formatMeasureValue(displayedEdgeValue(link.weight));
   }
 
-  const usesMutationLabels = () => edgeDisplay === "mutations" && canShowMutationCounts;
-  const showMutationHashes = (link) => usesMutationLabels() && Number.isFinite(link.mutationCount);
+  const usesMutationLabels = () => edgeDisplay === "mutation" && canShowMutationCounts;
+  const showMutationHashes = (link) => usesMutationLabels() && link.mutationCount <= 10;
   const showMutationCountLabel = (link) => showMutationHashes(link) && link.mutationCount > 10;
-  const showMutationNumber = (link) => false;
 
   function positionEdgeHashes(selection) {
     selection.attr("transform", (link) => {
       const { source, target } = link;
-      if (![source.x, source.y, target.x, target.y].every(Number.isFinite)) {
-        return null;
-      }
       const angle = Math.atan2(target.y - source.y, target.x - source.x) * 180 / Math.PI;
       return `translate(${(source.x + target.x) / 2},${(source.y + target.y) / 2}) rotate(${angle})`;
     }).selectAll("line").attr("x1", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("x2", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("y1", -4).attr("y2", 4);
@@ -1195,6 +1235,7 @@ export function msnWidget(container, datasets = [], options = {}) {
 
   function normalizedEdgeWeight(weight, link) {
     const [minimum, maximum] = edgeDomainForLink(link);
+    // normalize the weight to a value between 0 and 1, clamping to the range [0, 1]
     return maximum === minimum ? 0.5 : Math.max(0, Math.min(1, (weight - minimum) / (maximum - minimum)));
   }
 
@@ -1254,7 +1295,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   function renderLinks() {
     const mutationMode = usesMutationLabels();
     const links = linkLayer.selectAll("line").data(rendered.links, (d) => d.id).join("line")
-      .attr("stroke", (d) => colorForEdge(d.weight)).attr("stroke-width", (d) => 1 + (1 - d.weight) * 3)
+      .attr("stroke", mutationMode ? "#51646a" : (d) => colorForEdge(d.weight, d)).attr("stroke-width", mutationMode ? 1.5 : (d) => 1 + (1 - normalizedEdgeWeight(d.weight, d)) * 3)
       .attr("stroke-dasharray", (d) => {
         if (mutationMode) {
           return null;
@@ -1273,8 +1314,7 @@ export function msnWidget(container, datasets = [], options = {}) {
         }
         return 1;
       });
-    links.selectAll("title").data((d) => [d]).join("title").text((d) => stats?.kind === "matrix" && activeMeasure.mixed
-        ? "Mixed distance measures; edge values are not directly comparable"
+    links.selectAll("title").data((d) => [d]).join("title").text((d) => stats?.kind === "matrix" && activeMeasure.mixed ? "Mixed distance measures; edge values are not directly comparable"
       : stats?.kind === "matrix"
         ? `${activeMeasure.title}: ${formatMeasureValue(activeMeasure.type === "similarity" ? 1 - d.weight : d.weight)}`
         : `${activeMeasure.title}: ${edgeLabel(d)}${usesMutationLabels() && Number.isFinite(d.mutationCount) ? `; differing bases: ${d.mutationCount}` : ""}`);
@@ -1352,7 +1392,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       .strength(-layout.strength)
       .distanceMax(layout.maxDistance ?? Infinity);
     simulation = d3
-      .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 60 + d.weight * 400).strength(0.65))
+      .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 40 + normalizedEdgeWeight(d.weight, d) * 120).strength(0.65))
       .force("charge", d3.forceManyBody().strength(-180)).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
       .force("bounds", () => {
         const minimumZoom = zoom.scaleExtent()[0]; // ensure that nodes stay within the visible area of the SVG, accounting for zoom level and node radius
@@ -1525,7 +1565,10 @@ export function msnWidget(container, datasets = [], options = {}) {
     updateLegends();
     autoFit();
     find('[data-action="unhide"]').disabled = !hidden.size && !excludedSampleIds.size;
-    find('[data-action="unhide"]').textContent = excludedSampleIds.size ? "Restore original network" : "Unhide all";
+    const unhideLabel = excludedSampleIds.size ? "Restore original network" : "Unhide all";
+    find('[data-action="unhide"]').setAttribute("aria-label", unhideLabel);
+    find('[data-action="unhide"]').setAttribute("title", unhideLabel);
+    find('[data-action="unhide"] .msnw-sr-only').textContent = unhideLabel;
     find('[data-action="recalculate-hidden"]').disabled = !hidden.size || excludedSampleIds.size > 0;
   }
 
@@ -1551,6 +1594,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   function updateLegends() {
     const element = find(".msnw-legends");
     element.replaceChildren();
+    element.append(legendsCollapse);
     const add = (text, color) => {
       const item = document.createElement("span");
       if (color) {
@@ -1613,21 +1657,41 @@ export function msnWidget(container, datasets = [], options = {}) {
     const legendDescription = mixedMeasure
       ? "Mixed distance measures; colors scaled independently per component"
       : `${matrixMeasure && activeMeasure.type === "similarity" ? "Edge similarity" : "Edge distance"}: ${legendTitleText}${legendUnit}`;
-    const similarityLegend = makeLegendSvg(240, 80, legendDescription);
+    const edgeLegendAria = usesMutationLabels()
+      ? "Mutation differences shown as hash marks"
+      : mixedMeasure
+        ? legendDescription
+        : matrixMeasure
+          ? `${activeMeasure.type === "similarity" ? "Edge similarity" : "Edge distance"}: ${legendTitleText}${legendUnit}`
+          : `${legendTitleText}${legendUnit}`;
+    const similarityLegend = makeLegendSvg(240, 80, edgeLegendAria);
     appendLegendTitle(similarityLegend, mixedMeasure ? "Mixed measures" : `${legendTitleText}${legendUnit}`);
     const [minimumEdge, maximumEdge] = edgeDomain;
     const edgeColor = (position) => EDGE_COLOR(1 - position);
     edgeLegendDrawing = similarityLegend.append("g").node();
 
-    [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
-      const dissimilarity = minimumEdge + position * (maximumEdge - minimumEdge);
-      d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
-    });
-
-    const lowLabel = mixedMeasure ? "Mixed" : formatMeasureValue(activeMeasure.type === "similarity" ? 1 - maximumEdge : minimumEdge);
-    const highLabel = mixedMeasure ? "Mixed" : formatMeasureValue(activeMeasure.type === "similarity" ? 1 - minimumEdge : maximumEdge);
-    d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(lowLabel);
-    d3.select(edgeLegendDrawing).append("text").attr("x", 224).attr("y", 70).attr("font-size", 10).attr("text-anchor", "end").attr("font-family", "sans-serif").attr("fill", "#6b8085").text(highLabel);
+    if (usesMutationLabels()) {
+      [{ x: 18, count: 1 }, { x: 78, count: 5 }, { x: 138, count: 10 }].forEach(({ x, count }) => {
+        const group = d3.select(edgeLegendDrawing).append("g").attr("transform", `translate(${x},43)`);
+        group.append("line").attr("x1", -18).attr("x2", 18).attr("stroke", "#51646a").attr("stroke-width", 1.5);
+        for (let i = 0; i < count; i++) {
+          const offset = (i - (count - 1) / 2) * 4;
+          group.append("line").attr("x1", offset).attr("x2", offset).attr("y1", -4).attr("y2", 4).attr("stroke", "#51646a").attr("stroke-width", 1.2).attr("stroke-linecap", "round");
+        }
+        group.append("text").attr("x", 0).attr("y", 27).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "#6b8085").text(count === 10 ? "10+" : count);
+      });
+    } else {
+      const [minimumEdge, maximumEdge] = edgeDomain;
+      const edgeColor = (position) => EDGE_COLOR(1 - position);
+      [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
+        const dissimilarity = activeMeasure.type === "similarity" ? position : 1 - position;
+        d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
+      });
+      const lowValue = activeMeasure.type === "similarity" ? 1 - maximumEdge : minimumEdge;
+      const highValue = activeMeasure.type === "similarity" ? 1 - minimumEdge : maximumEdge;
+      d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(lowValue));
+      d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(highValue));
+    }
     sizeLegendNode = sizeLegend.node();
     element.append(sizeLegendNode, similarityLegend.node());
     scaleSizeLegend(d3.zoomTransform(svg.node()).k);
@@ -1842,6 +1906,22 @@ export function msnWidget(container, datasets = [], options = {}) {
         setToolbarOpen(!toolbarOpen);
         break;
       }
+      case "toggle-floating": {
+        const collapsed = floatingControls.classList.toggle("is-collapsed");
+        button.setAttribute("aria-expanded", String(!collapsed));
+        button.setAttribute("aria-label", collapsed ? "Expand floating controls" : "Collapse floating controls");
+        button.title = collapsed ? "Expand floating controls" : "Collapse floating controls";
+        button.querySelector("span").textContent = collapsed ? "›" : "‹";
+        break;
+      }
+      case "toggle-legends": {
+        const collapsed = legends.classList.toggle("is-collapsed");
+        button.setAttribute("aria-expanded", String(!collapsed));
+        button.setAttribute("aria-label", collapsed ? "Expand legends" : "Collapse legends");
+        button.title = collapsed ? "Expand legends" : "Collapse legends";
+        button.querySelector("span").textContent = collapsed ? "⌄" : "⌃";
+        break;
+      }
       case "toggle-palette": {
         setPaletteOpen(!paletteOpen);
         break;
@@ -1901,7 +1981,17 @@ export function msnWidget(container, datasets = [], options = {}) {
     if (name === "tau") {
       setTau(event.target.value);
     }
-    if (["measure-mode", "measure-title", "measure-unit"].includes(name)) {
+    if (name === "edge-display") {
+      updateNetworkMeasure(name, event.target.value);
+      return;
+    }
+    if (["measure-title", "measure-title-custom", "measure-unit"].includes(name)) {
+      if (name === "measure-title" && event.target.value === "Custom") {
+        control("measure-title-custom").hidden = false;
+        control("measure-title-custom").closest("label").hidden = false;
+        control("measure-title-custom").focus();
+        return;
+      }
       updateNetworkMeasure(name, event.target.value);
       return;
     }
