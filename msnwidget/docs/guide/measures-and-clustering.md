@@ -12,13 +12,12 @@ The Data panel can switch sequence inputs to true pairwise difference counts. Co
 
 Matrices preserve their declared distance/similarity semantics and numeric values. Bounded similarity matrices can be converted to distances and back with `1 - value`; arbitrary unbounded distance values cannot be converted into counts or proportions without denominators. Add a meaningful `title` and `unit` to describe the matrix.
 
-## Distance cutoff and similarity threshold
+## Distance cutoff and similarity display
 
-`setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units—counts in sequence count mode. The cutoff uses single linkage over MSN edges: edges at or below the cutoff connect nodes in the same component. For similarity input, the interface can display a similarity threshold while applying the equivalent distance cutoff internally.
+`setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units—counts in sequence count mode. The cutoff uses single linkage over MSN edges: edges at or below the cutoff connect nodes in the same component. For similarity input, the edge display can show similarity while `setDistanceCutoff` continues to use the equivalent algorithmic distance units internally.
 
-The legacy `setThreshold(similarity)` is only compatible with sequence proportion mode and bounded `[0, 1]` matrices. It throws for sequence count mode and unbounded distance matrices; `getState().threshold` is `null` where that compatibility threshold is undefined. Prefer `setDistanceCutoff` for unambiguous units.
 
-The minimum spanning network is built from the selected measure's actual values, without normalization. Combined source datasets produce disconnected block-diagonal components; no cross-source distances are invented. Combined datasets with incompatible measure descriptions are marked mixed rather than asserting a shared unit or global cutoff.
+The minimum spanning network is built from the selected measure's actual values, without normalization. Combined sources must share a data type, and combined matrices must share an integer, proportion, or mixed matrix class. Accepted combined sources produce disconnected block-diagonal components; no cross-source distances are invented. Incompatible combinations are rejected rather than asserting a shared unit or global cutoff.
 
 ## Network modes
 

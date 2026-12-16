@@ -1,0 +1,62 @@
+.msnw-legends {
+  right: 10px; 
+  bottom: 10px; 
+  display: flex; 
+  flex-direction: column; 
+  align-items: flex-start; 
+  flex-wrap: nowrap; 
+  gap: 7px 10px; 
+  overflow: visible;
+  color: var(--muted);
+  font-size: 10px;
+  padding-top: 9px;
+  transform-origin: bottom right;
+  transition: max-height 180ms ease, padding 180ms ease;
+  max-height: 1000px;
+}
+
+.msnw-legends.is-collapsed {
+  max-height: 34px;
+  overflow: hidden;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.msnw-legend-collapse {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 1;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0 !important;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.msnw-legends > :not(.msnw-legend-collapse) {
+  position: relative;
+}
+
+.msnw-legends span { 
+  font-size: 12px;
+  display: inline-flex; 
+  align-items: center; 
+  gap: 4px;
+}
+
+.msnw-legends i { 
+  display: inline-block; 
+  width: 10px; 
+  height: 10px; 
+  border-radius: 50%;
+}
+
+.msnw-legends svg { 
+  flex: 0 0 auto; 
+  overflow: visible;
+}

@@ -1,86 +1,24 @@
 import * as d3 from "d3";
 import Graph from "graphology";
 import indexHtml from "../index.html?raw";
-import { addReticulationEdges, buildNetwork, combineMetadataRows, normalizeMetadataRows, findMetadataIdColumns, parseDataset, parseMetadata, summarizeMetadata } from "./network.js";
+import { buildNetwork } from "./network.js";
+import { combineMetadataRows, normalizeMetadataRows, parseDataset } from "./parsers.js";
+import { addReticulationEdges } from "./reticulation.js";
 import { isDateValue } from "./utils.js";
-import { exportPlot as runExportPlot } from "./exports.js";
+import { createExportModel, exportPlot as runExportPlot } from "./exports.js";
 import { deriveDisplayGraph as deriveMixedDisplayGraph } from "./display.js";
 import { createPaletteController } from "./palette.js";
+import { addSourceToPayload, datasetPartToSource, detectCompressedFile, sourceFromFile } from "./dataset-adapter.js";
+import { defaultMeasureForDisplay, displayValue, edgeDisplayModes, formatMeasureValue, invertMatrixValues, measureValueLabel, normalizeEdgeDisplay, titleChoices } from "./measure-model.js";
+import { createLegendRenderer } from "./legend-renderer.js";
+import { createLayoutController } from "./layout-controller.js";
+import { createMetadataController } from "./metadata-controller.js";
+import { createInteractionController } from "./interaction-controller.js";
 import "./widget.css";
 
 const MISSING_COLOR = "#808080";
 const isMissing = (value) => value === undefined || value === null || value === "";
 const EDGE_COLOR = d3.interpolateRgb.gamma(2.2)("#35595c", "#c9d8d7");
-const COMPRESSED_FILE_FORMATS = [ { suffix: ".vcf.gz", format: "vcf.gz", field: "compressedVcf" }, { suffix: ".fasta.gz", format: "fasta.gz", field: "compressedFasta" }, { suffix: ".fa.gz", format: "fasta.gz", field: "compressedFasta" },
-  { suffix: ".fas.gz", format: "fasta.gz", field: "compressedFasta" }, { suffix: ".fna.gz", format: "fasta.gz", field: "compressedFasta" }, { suffix: ".zip", format: "zip", field: "compressedArchive" },
-];
-const PLAIN_FILE_FORMATS = [ { suffix: ".vcf", field: "vcf" }, { suffix: ".json", field: "distanceMatrix" }, { pattern: /\.(fa|fas|fasta|fna)$/, field: "fasta" } ];
-
-function detectCompressedFile(fileName) {
-  return COMPRESSED_FILE_FORMATS.find(({ suffix }) => fileName.endsWith(suffix)) ?? null;
-}
-
-function sourceFromFile(name, fileName, text, bytes, compressed) {
-  const source = { name };
-  if (compressed) {
-    source[compressed.field] = bytes;
-    source.compressedFormat = compressed.format;
-    return source;
-  }
-  const plain = PLAIN_FILE_FORMATS.find(({ suffix, pattern }) => suffix ? fileName.endsWith(suffix) : pattern.test(fileName));
-  if (!plain) {
-    throw new Error("Supported files are FASTA, compressed FASTA, VCF, VCF.GZ, ZIP containing one FASTA or VCF, and distance JSON.");
-  }
-  source[plain.field] = text;
-  return source;
-}
-
-function datasetPartToSource(part) {
-  if (part.compressedVcf !== undefined) {
-    return { input: part.compressedVcf, format: part.compressedFormat, metadata: part.metadata };
-  }
-  if (part.compressedFasta !== undefined) {
-    return { input: part.compressedFasta, format: part.compressedFormat, metadata: part.metadata };
-  }
-  if (part.compressedArchive !== undefined) {
-    return { input: part.compressedArchive, format: part.compressedFormat, metadata: part.metadata };
-  }
-  if (part.fasta !== undefined) {
-    return { input: part.fasta, format: "fasta", metadata: part.metadata };
-  }
-  if (part.vcf !== undefined) {
-    return { input: part.vcf, format: "vcf", metadata: part.metadata };
-  }
-  if (part.distanceMatrix !== undefined) {
-    let input = part.distanceMatrix;
-    if (typeof input !== "string") {
-      input = JSON.stringify(input);
-    }
-    return { input, format: "matrix", metadata: part.metadata };
-  }
-  return { input: part, metadata: part.metadata };
-}
-
-function addSourceToPayload(source, payload) {
-  if (source.compressedVcf !== undefined || source.compressedFasta !== undefined || source.compressedArchive !== undefined) {
-    Object.assign(payload, { bytes: source.compressedVcf ?? source.compressedFasta ?? source.compressedArchive, format: source.compressedFormat });
-  } else if (source.fasta !== undefined) {
-    Object.assign(payload, { text: source.fasta, format: "fasta" });
-  } else if (source.vcf !== undefined) {
-    Object.assign(payload, { text: source.vcf, format: "vcf" });
-  } else if (source.distanceMatrix !== undefined) {
-    let text = source.distanceMatrix;
-    if (typeof text !== "string") {
-      text = JSON.stringify(text);
-    }
-    Object.assign(payload, { text, format: "matrix" });
-  } else if (source.samples) {
-    payload.dataset = source;
-  } else {
-    throw new Error("Dataset requires fasta, vcf, or distanceMatrix.");
-  }
-}
-
 /** Create an independent synchronous widget. */
 
 /*
@@ -115,6 +53,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   const tabs = [...root.querySelectorAll("[data-tab]")];
   const floatingControls = find(".msnw-floating");
   const floatingActions = find(".msnw-floating-actions");
+
   const legendsCollapse = document.createElement("button");
   legendsCollapse.type = "button";
   legendsCollapse.className = "msnw-legend-collapse";
@@ -136,19 +75,19 @@ export function msnWidget(container, datasets = [], options = {}) {
   const layer = svg.append("g"), boundaryLayer = layer.append("g"), linkLayer = layer.append("g"), nodeLayer = layer.append("g");
   const lassoPath = svg.append("path").attr("fill", "#287b7820").attr("stroke", "#287b78").attr("stroke-width", 1.5).attr("pointer-events", "none");
   const configuredDistanceCutoff = Number.isFinite(Number(options.distanceCutoff)) ? Number(options.distanceCutoff) : null;
-  const configuredThreshold = Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : null;
   
-  let graph = null, msnGraph = null, distanceMatrix = null, differenceCountMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = ["mutations", "mutation"].includes(options.edgeDisplay) ? "mutation" : ["similarity", "distance"].includes(options.edgeDisplay) ? "distance" : null, stats = null, clusters = new Map(), simulation, renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
-    height = 600, maxDistanceCutoff = 0, distanceCutoff = 0, hasLoadedNetwork = false, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
-  let metadata = [], metadataTables = [], currentSource = null, allSampleIds = [], groupChoices = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
-  let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", sizeLegendNode = null, edgeLegendDrawing = null, activeMeasure = { type: "distance", title: "Sequence differences", unit: "" };
+  let graph = null, msnGraph = null, distanceMatrix = null, mutationMatrix = null, canShowMutationCounts = false, includeTies = Boolean(options.includeTies), includeReticulations = Boolean(options.includeReticulations), tau = Number(options.tau) || 0, edgeDisplay = normalizeEdgeDisplay(options.edgeDisplay), stats = null, clusters = new Map(), renderVersion = 0, destroyed = false, busy = false, dragging = false, request = 0, fileOperation = 0, width = 1000,
+    height = 600, distanceCutoff = 0, view = "collapsed", activeTab = "data", settingsOpen = true, toolbarOpen = true, paletteOpen = false, clusterExpansion = new Map();
+  let currentSource = null, allSampleIds = [], activeSampleIds = null, excludedSampleIds = new Set(), hidden = new Set(), selected = new Set(), lastSelected = null;
+  let rendered = { nodes: [], links: [] }, boundaries = [], nodeSelection, boundarySelection, edgeDomain = [0, 1], colorScale = null, colorField = "", legendTitle = "", activeMeasure = { type: "distance", title: "Sequence differences", unit: "" };
+  let interactionController;
 
   const positions = new Map();
   const clusterCutoffLabel = control("distance-cutoff").closest("label");
-  clusterCutoffLabel.firstChild.textContent = "Cluster distance cutoff ";
   const viewControls = find(".msnw-view");
   const recalculateControl = find('[data-action="recalculate-hidden"]');
   const unhideControl = find('[data-action="unhide"]');
+
   const tiesControl = document.createElement("label");
   tiesControl.className = "msnw-check";
   const tiesInput = document.createElement("input");
@@ -156,6 +95,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   tiesInput.dataset.control = "include-ties";
   tiesInput.checked = includeTies;
   tiesControl.append(tiesInput, document.createTextNode(" Include ties"));
+
   const reticulationControl = document.createElement("label");
   reticulationControl.className = "msnw-check";
   const reticulationInput = document.createElement("input");
@@ -163,12 +103,12 @@ export function msnWidget(container, datasets = [], options = {}) {
   reticulationInput.dataset.control = "include-reticulations";
   reticulationInput.checked = includeReticulations;
   reticulationControl.append(reticulationInput, document.createTextNode(" Include reticulations"));
+  
   const tauControl = document.createElement("label");
   tauControl.textContent = "Reticulation tolerance ";
   const tauOutput = document.createElement("output");
   tauOutput.dataset.value = "tau";
   tauOutput.textContent = tau.toFixed(3);
-
   const tauSlider = document.createElement("input");
   tauSlider.type = "range";
   tauSlider.dataset.control = "tau";
@@ -183,54 +123,25 @@ export function msnWidget(container, datasets = [], options = {}) {
   edgeControl.textContent = "Edge labels: ";
   const edgeSelect = document.createElement("select");
   edgeSelect.dataset.control = "edge-display";
-   edgeSelect.append(new Option("Distance", "distance"), new Option("Mutation", "mutation"));
-   edgeSelect.value = edgeDisplay ?? "distance";
+  edgeSelect.append(new Option("Similarity", "similarity"), new Option("Dissimilarity", "dissimilarity"), new Option("Mutation", "mutation"));
+  edgeSelect.value = edgeDisplay ?? "dissimilarity";
   edgeControl.append(edgeSelect);
   find('[data-panel="network"]').append(edgeControl);
 
   floatingControls.append(clusterCutoffLabel, viewControls, tiesControl, reticulationControl, tauControl, floatingActions);
   floatingActions.append(recalculateControl, unhideControl);
   let datasetList;
+  
   if (Array.isArray(datasets)) {
     datasetList = datasets.map((dataset) => structuredClone(dataset));
   } else {
     datasetList = [structuredClone(datasets)];
   }
-  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), measureSettingsByDataset = new WeakMap(), layoutSettingsByDataset = new WeakMap(), edgeDomainByDataset = new WeakMap(), cutoffMaxByDataset = new WeakMap(), cutoffByDataset = new WeakMap(), publicSources = new WeakMap(), reportedErrors = new WeakSet();
-  const sizeLegendDimensions = { width: 190, height: 86 };
 
-  function scaleSizeLegend(scale) {
-    if (!sizeLegendNode) {
-      return;
-    }
-    // Grow only the node-size SVG. Other legends retain a stable visual size.
-    find(".msnw-legends").style.transform = "";
-    const circles = [...sizeLegendNode.querySelectorAll("circle")], labels = [...sizeLegendNode.querySelectorAll("[data-frequency]")], radii = circles.map((circle) => Number(circle.dataset.baseRadius) * scale);
-    const preferredGap = 16, horizontalMargin = Math.max(3, Math.min(18, 8 + (1 - scale) * 10)), titleBottom = 16, circleTitleGap = 8, bottomMargin = 8, maximumRadius = Math.max(...radii);
-    const radiusTotal = radii.reduce((sum, radius) => sum + radius, 0);
-    const minimumWidth = 2 * horizontalMargin + 2 * radiusTotal + preferredGap * (radii.length - 1), width = Math.max(sizeLegendDimensions.width, minimumWidth);
-    const horizontalOverflow = Math.max(0, minimumWidth - sizeLegendDimensions.width);
-    const horizontalGap = radii.length > 1 ? Math.max(preferredGap, (width - 2 * horizontalMargin - 2 * radiusTotal) / (radii.length - 1)) : 0, verticalGap = 18 + horizontalOverflow * 0.15;
+  const metadataByDataset = new WeakMap(), metadataSelectionByDataset = new WeakMap(), measureSettingsByDataset = new WeakMap(), layoutSettingsByDataset = new WeakMap(), edgeDomainByDataset = new WeakMap(), cutoffByDataset = new WeakMap(), reportedErrors = new WeakSet();
+  let legendRenderer;
 
-    let x = horizontalMargin;
-    const centers = radii.map((radius) => {
-      const center = x + radius;
-      x += radius * 2 + horizontalGap;
-      return center;
-    });
-    const circleY = titleBottom + circleTitleGap + maximumRadius, labelY = circleY + maximumRadius + verticalGap, height = labelY + bottomMargin;
-    sizeLegendNode.setAttribute("width", width);
-    sizeLegendNode.setAttribute("height", height);
-    sizeLegendNode.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    
-    circles.forEach((circle, index) => {
-      circle.setAttribute("r", radii[index]);
-      circle.setAttribute("cx", centers[index]);
-      circle.setAttribute("cy", circleY);
-      labels[index]?.setAttribute("x", centers[index]);
-      labels[index]?.setAttribute("y", labelY);
-    });
-  }
+  // set up zooming and panning for the network canvas
   const zoom = d3
     .zoom()
     .scaleExtent([0.05, 1.5])
@@ -244,11 +155,12 @@ export function msnWidget(container, datasets = [], options = {}) {
       layer.attr("transform", event.transform);
       control("zoom").value = event.transform.k;
       find('[data-value="zoom"]').textContent = `${event.transform.k.toFixed(2)}×`;
-      scaleSizeLegend(event.transform.k);
-      updateHideButton();
+      legendRenderer?.scaleSizeLegend(event.transform.k);
+      interactionController?.updateHideButton();
     });
   svg.call(zoom).on("dblclick.zoom", null);
 
+  // report an error to the console
   function reportError(error) {
     if (destroyed || error?.name === "AbortError") {
       return;
@@ -261,48 +173,48 @@ export function msnWidget(container, datasets = [], options = {}) {
     console.error("[MSN widget]", reported);
   }
 
-  function createMetadataTable(name, data, idColumn, deferIdDetection = false) {
-    if (typeof data !== "string") {
-      return { name, rows: data };
-    }
-    if (deferIdDetection) {
-      return { name, raw: data, idColumns: [], idColumn: idColumn ?? null, rows: [] };
-    }
-    const idColumns = findMetadataIdColumns(data, allSampleIds);
-    if (!idColumns.length) {
-      if (!allSampleIds.length) {
-        return { name, raw: data, idColumns: [], idColumn: null, rows: [] };
-      }
-      throw new Error("Metadata must contain a column matching loaded sample IDs.");
-    }
-    const selectedIdColumn = idColumn && idColumns.includes(idColumn) ? idColumn : idColumns[0];
-    return { name, raw: data, idColumns, idColumn: selectedIdColumn, rows: parseMetadata(data, { idColumn: selectedIdColumn, sampleIds: allSampleIds }) };
-  }
+  // create a copy of the current metadata state for export
+  const metadataController = createMetadataController({ control, options, getSampleIds: () => allSampleIds, getCurrentSource: () => currentSource, getStats: () => stats, metadataByDataset,
+    metadataSelectionByDataset, updateAvailability, updateColorScale: () => updateColorScale(),
+    updateNodeMetadata: (rows) => {
+      const map = new Map(rows.map((row) => [row.id, row]));
+      [msnGraph, graph].filter(Boolean).forEach((network) => network.forEachNode((id, attrs) => {
+        network.setNodeAttribute(id, "records", attrs.sampleIds.map((sample) => map.get(sample) ?? { id: sample }));
+      }));
+    },
+    render: () => render(), load: (...args) => load(...args),
+  });
+  const { getMetadata, getMetadataTables, getGroupChoices, setMetadata, updateMetadataControls, updateMetadataIdColumnControl, updateGroupValues } = metadataController;
 
+  // show or hide the settings panel
   function setSettingsOpen(open) {
     settingsOpen = open;
     settings.hidden = !open;
     root.querySelectorAll("[data-tab]").forEach((tab) => tab.setAttribute("aria-expanded", String(open && tab.dataset.tab === activeTab)));
   }
 
+  // update the availability of controls based on the current state of the widget
   function updateAvailability() {
     const datasetLoaded = graph !== null;
-    const metadataLoaded = metadataTables.length > 0;
+    const metadataLoaded = getMetadataTables().length > 0;
 
     datasetSelectLabel.hidden = false;
     datasetSelect.disabled = !datasetLoaded;
+
     metadataTableLabel.hidden = !datasetLoaded;
     metadataUpload.hidden = !datasetLoaded;
+
     metadataIdColumnLabel.hidden = !metadataLoaded;
     datasetUpload.hidden = false;
     floatingControls.hidden = !datasetLoaded;
+
     find('[data-action="recalculate-hidden"]').hidden = false;
     tauSlider.disabled = !includeReticulations;
     legends.hidden = !datasetLoaded;
     emptyState.hidden = !datasetLoaded || rendered.nodes.length > 0;
     find('[data-action="refresh-layout"]').disabled = !datasetLoaded;
 
-    tabs.forEach((tab) => {
+    tabs.forEach((tab) => { // enable or disable tabs based on dataset availability
       const available = datasetLoaded || tab.dataset.tab === "data";
       tab.disabled = !available;
       tab.setAttribute("aria-disabled", String(!available));
@@ -313,7 +225,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       }
     });
 
-    if (!datasetLoaded && activeTab !== "data") {
+    if (!datasetLoaded && activeTab !== "data") { // switch to the data tab if no dataset is loaded
       activeTab = "data";
       setPaletteOpen(false);
       root.querySelectorAll("[data-panel]").forEach((panel) => {
@@ -323,7 +235,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
   }
 
-  function setToolbarOpen(open) {
+  function setToolbarOpen(open) { // show or hide the toolbar
     toolbarOpen = open;
     collapsiblePanel.classList.toggle("msnw-panel-collapsed", !open);
     const toggle = find(".msnw-menu-toggle");
@@ -331,7 +243,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     toggle.classList.toggle("collapsed", !open);
   }
 
-  function setPaletteOpen(open) {
+  function setPaletteOpen(open) { // show or hide the color palette editor
     paletteOpen = open;
     find("[data-palette-panel]").hidden = !open;
     find('[data-action="toggle-palette"]').setAttribute("aria-expanded", String(open));
@@ -361,167 +273,55 @@ export function msnWidget(container, datasets = [], options = {}) {
     return { graph: result.graph.export(), distanceMatrix: result.distanceMatrix, mutationMatrix: result.mutationMatrix, canShowMutationCounts: result.canShowMutationCounts, stats: result.stats, metadata: result.metadata };
   }
 
-  function getGroupSampleIds() {
-    const choice = groupChoices[Number(control("group-value").value)];
-    if (!control("group-by").value || !control("group-value").value || !choice) {
-      return undefined;
-    }
-    const records = new Map(metadata.map((row) => [row.id, row]));
-    return allSampleIds.filter((id) => {
-      const value = records.get(id)?.[control("group-by").value];
-      if (choice.missing) {
-        return isMissing(value);
-      }
-      return String(value) === choice.value;
-    });
-  }
-
-  const formatMeasureValue = (value) => {
-    if (!Number.isFinite(Number(value))) return "—";
-    const number = Number(value);
-    return Number.isInteger(number) ? String(number) : String(Number(number.toPrecision(3)));
-  };
-
-  function measureValueLabel(value) {
-    const formatted = formatMeasureValue(value);
-    return activeMeasure.unit ? `${formatted} ${activeMeasure.unit}` : formatted;
-  }
-
   const measureCacheKey = (measure) => measure?.mode ?? "matrix";
 
-  function cacheForDataset(cache, source) {
+  function cacheForDataset(cache, source) { // retrieve or create a cache for the given dataset source
     if (!source) return new Map();
     if (!cache.has(source)) cache.set(source, new Map());
     return cache.get(source);
   }
 
-  const defaultLayoutSettings = () => ({ strength: 180, maxDistance: null });
-
-  function layoutSettingsFor(source) {
-    if (!source) return defaultLayoutSettings();
-    if (!layoutSettingsByDataset.has(source)) {
-      layoutSettingsByDataset.set(source, defaultLayoutSettings());
-    }
-    return layoutSettingsByDataset.get(source);
-  }
-
-  function syncLayoutControls(source = currentSource) {
-    const layout = layoutSettingsFor(source);
-    control("repulsion-strength").value = String(layout.strength);
-    find('[data-value="repulsion-strength"]').value = String(layout.strength);
-    find('[data-value="repulsion-strength"]').textContent = String(layout.strength);
-    const rangeInput = control("repulsion-distance");
-    const unlimited = layout.maxDistance === null;
-    rangeInput.value = unlimited ? rangeInput.max : String(layout.maxDistance);
-    rangeInput.setAttribute("aria-valuetext", unlimited ? "Unlimited" : `${layout.maxDistance} layout units`);
-    find('[data-value="repulsion-distance"]').value = unlimited ? "Unlimited" : String(layout.maxDistance);
-    find('[data-value="repulsion-distance"]').textContent = unlimited ? "Unlimited" : String(layout.maxDistance);
-  }
-
-  function seedRefreshPositions(nodes) {
-    if (!nodes.length) return;
-    const seed = (Math.imul(++layoutRefreshSequence, 0x9e3779b1) ^ nodes.length) >>> 0;
-    let state = seed || 1;
-    const random = () => {
-      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-      return state / 0x100000000;
-    };
-    nodes.forEach((node) => {
-      node.x = width * (0.2 + random() * 0.6);
-      node.y = height * (0.2 + random() * 0.6);
-      node.vx = 0;
-      node.vy = 0;
-      node.fx = null;
-      node.fy = null;
-    });
-  }
-
-  function applyLayoutSettings() {
-    if (!currentSource || destroyed) return;
-    const layout = layoutSettingsFor(currentSource);
-    const charge = simulation?.force("charge");
-    if (!charge) return;
-    charge.strength(-layout.strength).distanceMax(layout.maxDistance ?? Infinity);
-    simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart();
-  }
-
-  function measureSettingsFor(source) {
-    return cacheForDataset(measureSettingsByDataset, source);
-  }
-
-  function rememberMeasure(source, measure) {
+  function rememberMeasure(source, measure) { // store the current measure settings for the given dataset source
     if (!source || !measure) return;
-    const settings = measureSettingsFor(source);
+    const settings = cacheForDataset(measureSettingsByDataset, source);
     const key = measureCacheKey(measure);
     settings.set(key, { ...measure });
     settings.activeKey = key;
   }
 
-  function currentMeasureFor(source) {
-    const settings = measureSettingsFor(source);
+  function currentMeasureFor(source) { // retrieve the current measure settings for the given dataset source
+    const settings = cacheForDataset(measureSettingsByDataset, source);
     return settings.get(settings.activeKey);
   }
 
-  function defaultSequenceMeasure(mode, kind) {
-    const alignment = kind === "alignment";
-    return {
-      type: "distance",
-      mode,
-      title: alignment ? mode === "count" ? "Base difference" : "Proportion distance" : mode === "count" ? "Genotype difference" : "Proportion distance",
-      unit: mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion",
-    };
+  function displayCacheKey() {
+    return `${measureCacheKey(activeMeasure)}:${edgeDisplay ?? "dissimilarity"}`;
   }
 
-  function sequenceKindForStats() {
-    return stats?.combinedKinds?.length === 1 ? stats.combinedKinds[0] : stats?.kind;
-  }
-
-  function defaultMeasureForCurrentMode() {
-    if (activeMeasure.mode) return defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats());
-    const type = activeMeasure.type === "similarity" ? "similarity" : "distance";
-    return { type, title: type === "similarity" ? "Similarity" : "Distance", unit: "" };
-  }
-
-  function displayedCutoffValue() {
-    return stats?.kind === "matrix" && !activeMeasure.mode && activeMeasure.type === "similarity" ? 1 - distanceCutoff : distanceCutoff;
-  }
-
-  function supportsSimilarityThresholdCompatibility() {
-    if (activeMeasure.mixed || activeMeasure.mode === "count") return false;
-    if (activeMeasure.mode === "proportion") return true;
-    if (stats?.kind !== "matrix" || activeMeasure.type === "similarity") return true;
-    const matrix = matrixObjectFor(currentSource);
-    return Boolean(matrix?.matrix?.flat().every((value) => Number.isFinite(value) && value >= 0 && value <= 1));
+  function cutoffMaximum() {
+    const domain = cacheForDataset(edgeDomainByDataset, currentSource).get(displayCacheKey());
+    if (Array.isArray(domain) && Number.isFinite(domain[1])) return Math.max(0, domain[1]);
+    return Math.max(0, ...(graph?.edges().map((edge) => graph.getEdgeAttribute(edge, "weight")) ?? []));
   }
 
   function updateCutoffControl() {
     const input = control("distance-cutoff");
     const output = find('[data-value="distance-cutoff"]');
-    const similarity = stats?.kind === "matrix" && !activeMeasure.mode && activeMeasure.type === "similarity";
-    const labelText = activeMeasure.mixed
-      ? "Cluster distance cutoff (mixed measures) "
-      : similarity
-        ? "Similarity threshold "
-        : `${activeMeasure.title || "Distance"} cutoff `;
+    const similarity = edgeDisplay === "similarity";
+    const labelText = similarity ? "Similarity threshold " : `${activeMeasure.title || "Distance"} cutoff `;
     clusterCutoffLabel.firstChild.textContent = labelText;
-    if (activeMeasure.mixed) {
-      output.textContent = "Not comparable";
-      input.disabled = true;
-      return;
-    }
     input.disabled = false;
-    const value = displayedCutoffValue();
-    output.textContent = measureValueLabel(value);
-    const rangeDistanceMax = maxDistanceCutoff > 0 ? maxDistanceCutoff : Math.max(1, distanceCutoff);
-    const sliderStep = rangeDistanceMax > 0
-      ? Number.isInteger(rangeDistanceMax) && !similarity ? "1" : String((similarity ? 1 : rangeDistanceMax) / 1000)
-      : "0.001";
+    const value = displayValue(distanceCutoff, edgeDisplay);
+    output.textContent = measureValueLabel(value, activeMeasure.unit);
+    const rangeDistanceMax = Math.max(1, cutoffMaximum(), distanceCutoff);
+    const sliderStep = rangeDistanceMax > 0 ? Number.isInteger(rangeDistanceMax) && !similarity ? "1" : String((similarity ? 1 : rangeDistanceMax) / 1000) : "0.001";
     input.min = similarity ? String(1 - rangeDistanceMax) : "0";
     input.max = similarity ? "1" : String(rangeDistanceMax);
     input.step = sliderStep;
     input.value = String(value);
   }
 
+  // convert a source object to a distance matrix object, if possible.
   function matrixObjectFor(source) {
     if (!source) return null;
     if (source.distanceMatrix === undefined) {
@@ -545,85 +345,77 @@ export function msnWidget(container, datasets = [], options = {}) {
     return Array.isArray(matrix) ? matrix.flat(Infinity) : [];
   }
 
-  function invertMatrixValues(matrix) {
-    if (ArrayBuffer.isView(matrix)) return matrix.constructor.from(matrix, (value) => 1 - value);
-    if (Array.isArray(matrix)) return matrix.map((row) => Array.isArray(row) ? row.map((value) => 1 - value) : 1 - row);
-    return matrix;
-  }
-
   function setMeasureControlsVisible(visible) {
     measureControls.forEach((control) => { control.hidden = !visible; });
   }
 
   function syncMeasureControls() {
-    const matrix = matrixObjectFor(currentSource);
     const visible = Boolean(stats?.samples);
     setMeasureControlsVisible(visible);
     if (!visible) return;
+    syncEdgeDisplayControl();
     const titleControl = control("measure-title");
-    const defaults = activeMeasure.mode
-      ? [defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats()).title, activeMeasure.mode === "count" ? "Mutation count" : "Difference proportion"]
-      : ["Distance", "Similarity"];
-    const titleChoices = [...new Set([...defaults, "Custom"].filter(Boolean))];
-    titleControl.replaceChildren(...titleChoices.map((title) => new Option(title, title)));
-    const isPreset = titleChoices.includes(activeMeasure.title) && activeMeasure.title !== "Custom";
+    const choices = titleChoices({ activeMeasure, edgeDisplay, sequenceKind: stats?.kind });
+    titleControl.replaceChildren(...choices.map((title) => new Option(title, title)));
+    const isPreset = choices.includes(activeMeasure.title) && activeMeasure.title !== "Custom";
     titleControl.value = isPreset ? activeMeasure.title : "Custom";
     const customTitle = control("measure-title-custom");
     customTitle.value = isPreset ? "" : activeMeasure.title ?? "";
     customTitle.hidden = titleControl.value !== "Custom";
     customTitle.closest("label").hidden = titleControl.value !== "Custom";
-    customTitle.disabled = Boolean(activeMeasure.mixed);
+    customTitle.disabled = false;
     control("measure-unit").value = activeMeasure.unit ?? "";
-    titleControl.disabled = Boolean(activeMeasure.mixed);
-    control("measure-unit").disabled = Boolean(activeMeasure.mixed);
-    syncEdgeDisplayControl();
+    titleControl.disabled = false;
+    control("measure-unit").disabled = false;
   }
 
   function syncEdgeDisplayControl() {
     if (!stats?.samples) return;
     const sequence = Boolean(activeMeasure.mode);
-    const choices = sequence
-      ? [
-        { value: "distance", label: "Distance" },
-        ...(canShowMutationCounts ? [{ value: "mutation", label: "Mutation" }] : []),
-      ]
-      : [
-        { value: "distance", label: "Distance values" },
-        { value: "similarity", label: "Similarity values" },
-      ];
+    const choices = edgeDisplayModes({ sequence, canShowMutationCounts });
     edgeSelect.replaceChildren(...choices.map(({ value, label }) => new Option(label, value)));
-    const selected = sequence ? edgeDisplay ?? (activeMeasure.mode === "count" ? "mutation" : "distance") : edgeDisplay === "similarity" ? "similarity" : activeMeasure.type;
+    const selected = edgeDisplay ?? (activeMeasure.mode === "count" ? "mutation" : activeMeasure.type === "similarity" ? "similarity" : "dissimilarity");
     edgeSelect.value = choices.some(({ value }) => value === selected) ? selected : choices[0].value;
-    edgeDisplay = sequence ? edgeSelect.value : edgeSelect.value;
+    edgeDisplay = edgeSelect.value;
   }
 
   function refreshMeasurePresentation() {
     if (stats) stats.measure = { ...activeMeasure };
     updateCutoffControl();
-    updateLegends();
+    legendRenderer.update();
     renderLinks();
   }
 
   function updateNetworkMeasure(controlName, value) {
     const matrixData = matrixObjectFor(currentSource);
     if (controlName === "edge-display") {
-      const requestedMode = value === "mutation" ? "count" : value === "distance" ? "proportion" : value;
+      const requestedMode = value === "mutation" ? "count" : "proportion";
       if (activeMeasure.mode) {
         if (requestedMode === activeMeasure.mode) {
           edgeDisplay = value;
+          const nextMeasure = defaultMeasureForDisplay({ activeMeasure, edgeDisplay, sequenceKind: stats?.kind });
+          if (["Base difference", "Different bases", "Genotype difference", "Different genotype calls", "Similarity", "Proportion distance", "Difference proportion", "Genotype-call proportion"].includes(activeMeasure.title)) {
+            activeMeasure = { ...activeMeasure, title: nextMeasure.title, unit: nextMeasure.unit };
+            rememberMeasure(currentSource, activeMeasure);
+            syncMeasureControls();
+          }
           render();
           return;
         }
-        const settings = measureSettingsFor(currentSource);
-        activeMeasure = { ...(settings.get(requestedMode) ?? defaultSequenceMeasure(requestedMode, sequenceKindForStats())) };
+        const settings = cacheForDataset(measureSettingsByDataset, currentSource);
         edgeDisplay = value;
+        activeMeasure = { ...(settings.get(requestedMode) ?? defaultMeasureForDisplay({ activeMeasure, edgeDisplay, sequenceKind: stats?.kind })) };
         rememberMeasure(currentSource, activeMeasure);
         run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
         return;
       }
       if (!matrixData || stats?.kind !== "matrix") return;
-      const nextType = value;
-      if (nextType === activeMeasure.type) return;
+      const nextType = value === "similarity" ? "similarity" : "distance";
+      if (nextType === activeMeasure.type) {
+        edgeDisplay = value;
+        render();
+        return;
+      }
       if (!["distance", "similarity"].includes(nextType)) return;
       const values = matrixValues(matrixData.matrix);
       if (!values.every((item) => Number.isFinite(item) && item >= 0 && item <= 1)) {
@@ -643,11 +435,11 @@ export function msnWidget(container, datasets = [], options = {}) {
         title: isDefaultTitle ? nextType === "similarity" ? "Similarity" : "Distance" : activeMeasure.title,
       };
       rememberMeasure(currentSource, activeMeasure);
-      edgeDisplay = nextType === "similarity" ? "similarity" : "distance";
+      edgeDisplay = value;
       run(load(currentSource, { preserveMetadata: true, measure: activeMeasure }));
       return;
     }
-    const defaults = defaultMeasureForCurrentMode();
+    const defaults = defaultMeasureForDisplay({ activeMeasure, edgeDisplay, sequenceKind: stats?.kind });
     if (controlName === "measure-title") activeMeasure.title = value === "Custom" ? control("measure-title-custom").value.trim().slice(0, 120) || defaults.title : value;
     if (controlName === "measure-title-custom") activeMeasure.title = value.trim().slice(0, 120) || defaults.title;
     if (controlName === "measure-unit") activeMeasure.unit = value.trim().slice(0, 40) || defaults.unit;
@@ -657,23 +449,18 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
 
   function updateDistanceCutoffRange() {
-    const edgeWeights = graph?.edges().map((edge) => graph.getEdgeAttribute(edge, "weight")) ?? [];
-    const measureKey = measureCacheKey(activeMeasure);
-    const maximums = cacheForDataset(cutoffMaxByDataset, currentSource);
-    maxDistanceCutoff = maximums.get(measureKey) ?? Math.max(0, ...edgeWeights);
-    maximums.set(measureKey, maxDistanceCutoff);
+    const maximum = cutoffMaximum();
     const cutoffs = cacheForDataset(cutoffByDataset, currentSource);
+    const key = displayCacheKey();
     const configured = cutoffs.size === 0
-      ? configuredDistanceCutoff ?? (configuredThreshold !== null && supportsSimilarityThresholdCompatibility() ? 1 - configuredThreshold : 0)
+      ? configuredDistanceCutoff ?? 0
       : 0;
-    const requestedCutoff = cutoffs.has(measureKey) ? cutoffs.get(measureKey) : configured;
-    distanceCutoff = Math.max(0, Math.min(maxDistanceCutoff, requestedCutoff));
-    hasLoadedNetwork = true;
-    cutoffs.set(measureKey, distanceCutoff);
-    updateCutoffControl();
+    const requestedCutoff = cutoffs.has(key) ? cutoffs.get(key) : configured;
+    distanceCutoff = Math.max(0, Math.min(maximum, requestedCutoff));
+    cutoffs.set(key, distanceCutoff);
   }
 
-  async function load(source, settings = {}) {
+  async function load(source, settings = {}) { // async function to load a dataset source and update the widget state accordingly
     const { preserveMetadata = false, excludeSampleIds = new Set() } = settings;
     let selectedSampleIds;
     if (Object.hasOwn(settings, "sampleIds")) {
@@ -691,31 +478,19 @@ export function msnWidget(container, datasets = [], options = {}) {
     busy = true;
     root.setAttribute("aria-busy", "true");
     try {
-      let tables = preserveMetadata ? metadataTables : (metadataByDataset.get(source) ?? []);
+      let tables = metadataController.tablesForSource(source, preserveMetadata);
       const activeTable = preserveMetadata ? control("metadata-table").value : (metadataSelectionByDataset.get(source) ?? "0");
-      if (!preserveMetadata && !metadataByDataset.has(source) && source.metadata?.length) {
-        const separateRows = Array.isArray(source.metadata) && source.metadata.length && source.metadata.every((table) => Array.isArray(table));
-        if (source.metadata[0]?.data !== undefined) {
-          tables = source.metadata.map((table) => createMetadataTable(table.name ?? "Metadata", table.data, table.idColumn, true));
-        } else if (separateRows) {
-          tables = source.metadata.map((rows, index) => ({ name: `Metadata ${index + 1}`, rows }));
-        } else {
-          tables = [createMetadataTable("Sample metadata", source.metadata, source.metadataIdColumn)];
-        }
-      }
-      if (!preserveMetadata && Array.isArray(source.datasets)) {
-        tables = [{ name: "Combined metadata", rows: [] }];
-      }
       let rows;
+
       if (preserveMetadata) {
-        rows = metadata;
+        rows = getMetadata();
       } else if (activeTable === "") {
         rows = [];
       } else {
         rows = tables[Number(activeTable)]?.rows ?? [];
       }
       const metadataText = tables[Number(activeTable)]?.raw;
-       const payload = { options: { metric: options.metric ?? "bitwise", measure: currentMeasureFor(source) ?? options.measure, metadata: rows, metadataText, colorByFields: options.color_by_list, sampleIds } };
+      const payload = { options: { metric: options.metric ?? "bitwise", measure: currentMeasureFor(source) ?? options.measure, metadata: rows, metadataText, colorByFields: options.color_by_list, sampleIds } };
       if (Array.isArray(source.datasets)) {
         payload.sources = source.datasets.map(datasetPartToSource);
         payload.metadata = source.metadata;
@@ -729,7 +504,6 @@ export function msnWidget(container, datasets = [], options = {}) {
       msnGraph = Graph.from(result.graph);
       distanceMatrix = result.distanceMatrix;
       mutationMatrix = result.mutationMatrix;
-      differenceCountMatrix = result.differenceCountMatrix;
       canShowMutationCounts = result.canShowMutationCounts;
       graph = addReticulationEdges(msnGraph, msnGraph.nodes().map((id) => msnGraph.getNodeAttributes(id)), distanceMatrix, { includeTies, includeReticulations, tau, mutationMatrix });
       stats = result.stats;
@@ -738,25 +512,17 @@ export function msnWidget(container, datasets = [], options = {}) {
       if (savedMeasure) {
         activeMeasure = { ...activeMeasure, ...savedMeasure };
       } else if (activeMeasure.mode) {
-        activeMeasure = { ...activeMeasure, ...defaultSequenceMeasure(activeMeasure.mode, sequenceKindForStats()) };
+        edgeDisplay ??= activeMeasure.mode === "count" ? "mutation" : "dissimilarity";
+        activeMeasure = { ...activeMeasure, ...defaultMeasureForDisplay({ activeMeasure, edgeDisplay, sequenceKind: stats?.kind }) };
+      } else if (!edgeDisplay) {
+        edgeDisplay = activeMeasure.type === "similarity" ? "similarity" : "dissimilarity";
       }
       rememberMeasure(source, activeMeasure);
       const domains = cacheForDataset(edgeDomainByDataset, source);
-      const domainKey = measureCacheKey(activeMeasure);
+      const domainKey = displayCacheKey();
       if (!domains.has(domainKey)) {
-        if (activeMeasure.mixed) {
-          const nodeSource = new Map(result.graph.nodes.map((node) => [node.key, node.attributes.sourceIndex]));
-          const valuesBySource = new Map();
-          result.graph.edges.forEach((edge) => {
-            const sourceIndex = nodeSource.get(edge.source);
-            if (!valuesBySource.has(sourceIndex)) valuesBySource.set(sourceIndex, []);
-            valuesBySource.get(sourceIndex).push(edge.attributes.weight);
-          });
-          domains.set(domainKey, new Map([...valuesBySource].map(([index, values]) => [index, d3.extent(values)])));
-        } else {
-          const domain = d3.extent(result.graph.edges.map((edge) => edge.attributes.weight));
-          domains.set(domainKey, domain.every(Number.isFinite) ? domain : [0, 1]);
-        }
+        const domain = d3.extent(result.graph.edges.map((edge) => edge.attributes.weight));
+        domains.set(domainKey, domain.every(Number.isFinite) ? domain : [0, 1]);
       }
       currentSource = source;
       stats.msnEdges = stats.edges;
@@ -767,6 +533,7 @@ export function msnWidget(container, datasets = [], options = {}) {
       stats.edges = graph.size;
       updateDistanceCutoffRange();
       allSampleIds = result.stats.allSampleIds;
+
       if (Array.isArray(source.datasets)) {
         tables = [{ name: "Combined metadata", rows: result.metadata ?? combineMetadataRows(source.datasets, source.metadata, allSampleIds) }];
       }
@@ -785,10 +552,6 @@ export function msnWidget(container, datasets = [], options = {}) {
       currentSource = source;
       activeSampleIds = selectedSampleIds ? [...selectedSampleIds] : null;
       excludedSampleIds = new Set(excludeSampleIds);
-      metadataTables = tables;
-      metadata = rows;
-      metadataByDataset.set(source, tables);
-      metadataSelectionByDataset.set(source, metadata.length ? activeTable : "");
       if (!preserveMetadata) {
         control("group-by").value = "";
         control("group-value").value = "";
@@ -798,14 +561,10 @@ export function msnWidget(container, datasets = [], options = {}) {
       clusterExpansion.clear();
       positions.clear();
       lastSelected = null;
-      updateMetadataControls();
-      control("metadata-table").value = activeTable;
-      metadata = metadataTables[Number(activeTable)]?.rows ?? rows;
-      updateFields();
+      metadataController.setLoaded({ source, tables, rows, activeTable, sampleIds: allSampleIds });
       updateAvailability();
       syncMeasureControls();
-      syncLayoutControls(source);
-      updateCutoffControl();
+      layoutController.syncLayoutControls(source);
       render();
     } catch (error) {
       if (!destroyed && token === request && error.name !== "AbortError") {
@@ -820,154 +579,7 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
   }
 
-  function updateMetadataControls() {
-    metadataTables = metadataTables.map((table) => {
-      if (!table.raw) { // already parsed
-        return table;
-      }
-      const idColumns = findMetadataIdColumns(table.raw, allSampleIds); // find potential ID columns
-      if (!idColumns.length) { // no ID columns found, so treat as records
-        return { ...table, idColumns: [], idColumn: null, rows: [] };
-      }
-      const idColumn = idColumns.includes(table.idColumn) ? table.idColumn : idColumns[0]; // if an id column was previously selected, keep it; otherwise, pick the first one
-      return {...table, idColumns, idColumn, rows: parseMetadata(table.raw, { idColumn, sampleIds: allSampleIds })}; // parse the metadata using the selected ID column
-    });
-    const previous = control("metadata-table").value; // remember the previously selected table index
-    control("metadata-table").replaceChildren(new Option("No metadata", ""));
-    metadataTables.forEach((table, i) =>
-      control("metadata-table").add(new Option(table.name, String(i))),
-    );
-    if (metadataTables[Number(previous)]) { // if the previously selected table still exists, keep it selected
-      control("metadata-table").value = previous; // otherwise, if there are any metadata tables, select the first one; if not, select the "No metadata" option
-    }
-    updateMetadataIdColumnControl();
-    updateAvailability();
-  }
-
-  function updateMetadataIdColumnControl() {
-    const select = control("metadata-id-column");
-    const table = metadataTables[Number(control("metadata-table").value)];
-    select.replaceChildren();
-    if (!table?.idColumns?.length) {
-      select.add(new Option(table ? "Provided as records" : "No metadata loaded", ""));
-      select.disabled = true;
-      return;
-    }
-    table.idColumns.forEach((column) => select.add(new Option(column, column)));
-    select.value = table.idColumn;
-    select.disabled = false;
-  }
-
-  function updateFields() {
-    const fields = [...new Set(metadata.flatMap((row) => Object.keys(row)))].filter((key) => key !== "id");
-    let explicitColorBy = null;
-    if (options.color_by_list?.length) {
-      explicitColorBy = new Set(options.color_by_list);
-    }
-    let colorBy = explicitColorBy;
-    if (!colorBy && metadata.some((row) => Object.hasOwn(row, "color_by"))) {
-      colorBy = new Set(metadata.flatMap((row) => String(row.color_by ?? "").split(/[;,]/).map((value) => value.trim()).filter(Boolean)));
-    }
-    const allowedFields = explicitColorBy ?? colorBy;
-    const colorFields = fields.filter((field) => field !== "color_by" && (!allowedFields || allowedFields.has(field)));
-    const oldColor = control("color").value, oldLabel = control("label").value;
-    const oldGroup = control("group-by").value, oldGroupValue = control("group-value").value;
-
-    control("color").replaceChildren(new Option("Single color", ""));
-    control("label").replaceChildren(new Option("Sample / cluster ID", "id"), new Option("No labels", "none"));
-    control("group-by").replaceChildren(new Option("All samples", ""));
-
-    const selectableFields = allowedFields ? fields.filter((field) => allowedFields.has(field)) : fields;
-    for (const field of fields) {
-      control("label").add(new Option(field, field));
-    }
-    for (const field of selectableFields) {
-      control("group-by").add(new Option(field, field));
-    }
-    colorFields.forEach((field) =>
-      control("color").add(new Option(field, field)),
-    );
-    if (colorFields.includes(oldColor)) {
-      control("color").value = oldColor;
-    } else if (colorFields.includes(options.colorBy ?? "population")) {
-      control("color").value = options.colorBy ?? "population";
-    } else {
-      control("color").value = colorFields[0] ?? "";
-    }
-    if (fields.includes(oldLabel) || ["id", "none"].includes(oldLabel)) {
-      control("label").value = oldLabel;
-    } else {
-      control("label").value = "id";
-    }
-    control("group-by").value = selectableFields.includes(oldGroup) ? oldGroup : "";
-    updateGroupValues(oldGroupValue);
-    updateColorScale();
-  }
-
-  function updateGroupValues(previous = "") {
-    const field = control("group-by").value;
-    const select = control("group-value");
-    select.replaceChildren(new Option("All groups", ""));
-    groupChoices = [];
-    // build a list of unique values for the selected field, including a "missing" group if applicable.
-    if (field) {
-      const records = new Map(metadata.map((row) => [row.id, row]));
-      for (const id of allSampleIds) {
-        const value = records.get(id)?.[field];
-        const missing = isMissing(value);
-        const key = missing ? null : String(value);
-        const group = groupChoices.find((choice) => choice.missing === missing && choice.value === key);
-        if (group) {
-          group.count++;
-        } else {
-          groupChoices.push({ value: key, missing, count: 1 });
-        }
-      }
-      groupChoices.sort((a, b) => b.count - a.count || String(a.value ?? "").localeCompare(String(b.value ?? "")));
-      groupChoices.forEach((choice, index) => select.add(new Option(choice.missing ? "Missing" : choice.value, String(index))));
-    }
-    select.disabled = !field;
-    select.value = groupChoices[Number(previous)] ? previous : "";
-  }
-
-  function setMetadata(rows, { replaceTable = true, idColumn } = {}) {
-    if (!graph || busy) {
-      throw new Error("Load a dataset before assigning metadata.");
-    }
-    const parsed = typeof rows === "string" ? parseMetadata(rows, { idColumn, sampleIds: allSampleIds }) : rows;
-    if (!Array.isArray(parsed) || parsed.some((row) => !row.id) || new Set(parsed.map((row) => row.id)).size !== parsed.length) {
-      throw new Error("Metadata needs unique string IDs.");
-    }
-    if (parsed.length && !parsed.some((row) => allSampleIds.includes(row.id))) {
-      throw new Error("At least one metadata ID must match a sample ID in the dataset.");
-    }
-    if (replaceTable) {
-      const activeIndex = Number(control("metadata-table").value);
-      if (metadataTables[activeIndex]) {
-        metadataTables[activeIndex] = { ...metadataTables[activeIndex], rows: parsed };
-      } else {
-        metadataTables = parsed.length ? [{ name: "Sample metadata", rows: parsed }] : [];
-      }
-      updateMetadataControls();
-      control("metadata-table").value = metadataTables.length ? String(Math.min(activeIndex, metadataTables.length - 1)) : "";
-    }
-    metadata = parsed;
-    const map = new Map(parsed.map((row) => [row.id, row]));
-    [msnGraph].filter(Boolean).forEach((network) => network.forEachNode((id, attrs) => {
-      network.setNodeAttribute(id, "records", attrs.sampleIds.map((sample) => map.get(sample) ?? { id: sample }));
-    }));
-    stats.unmatchedMetadata = parsed.filter((row) => !allSampleIds.includes(row.id)).map((row) => row.id);
-    currentSource.metadata = parsed;
-    metadataByDataset.set(currentSource, metadataTables);
-    metadataSelectionByDataset.set(currentSource, control("metadata-table").value);
-    updateFields();
-    updateAvailability();
-    if (control("group-by").value && control("group-value").value !== "") {
-      return load(currentSource, { preserveMetadata: true });
-    }
-    render();
-  }
-
+  // count the number of samples in each category for the given node, based on the current color field
   function counts(node) {
     const values = new Map();
     for (const record of node.records ?? []) {
@@ -985,9 +597,8 @@ export function msnWidget(container, datasets = [], options = {}) {
     return [...values].map(([category, count]) => ({ category, count }));
   }
 
-  const members = (node) => node.members ?? [node.id];
-  const isSelected = (node) => members(node).some((id) => selected.has(id));
-  const centerOf = (ids, map) => {
+  const members = (node) => node.members ?? [node.id]; // return the member sample IDs for a node, or the node's own ID if it has no members
+  const centerOf = (ids, map) => { // calculate the center position of a set of sample IDs based on their positions in the given map
     const points = ids.map((id) => map.get(id)).filter(Boolean);
     if (!points.length) {
       return null;
@@ -995,18 +606,10 @@ export function msnWidget(container, datasets = [], options = {}) {
     return { x: d3.mean(points, (point) => point.x), y: d3.mean(points, (point) => point.y) };
   };
   const radius = (node) => 8 + Math.sqrt(node.frequency ?? 1) * 7;
-  const exportContext = {
-    find, control, svg,
-    get width() { return width; },
-    get height() { return height; },
-    get graph() { return graph; },
-    get stats() { return stats; },
-    options, radius
-  };
 
   const palette = createPaletteController({
     root, find, control, d3, isMissing, isDateValue, missingColor: MISSING_COLOR,
-    getMetadata: () => metadata,
+    getMetadata,
     getSampleIds: () => allSampleIds,
     setColorField: (value) => { colorField = value; },
     setColorScale: (value) => { colorScale = value; },
@@ -1014,161 +617,60 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
   const { paletteStops, updatePaletteStopButtons, updateColorScale, changePaletteStopCount, getPaletteInterpolator } = palette;
 
-  function closePopup() {
-    find(".msnw-popup").hidden = true;
-    updateHideButton();
-  }
+  legendRenderer = createLegendRenderer({ element: legends, collapseControl: legendsCollapse, getZoomScale: () => d3.zoomTransform(svg.node()).k, getColorScale: () => colorScale,
+    getColorField: () => colorField, getLegendTitle: () => legendTitle, getMetadata, getMaxColors: () => Number(control("max-colors").value), getPaletteInterpolator, getRadius: radius,
+    getActiveMeasure: () => activeMeasure, getEdgeDisplay: () => edgeDisplay, getEdgeDomain: () => edgeDomain, getEdgeColor: EDGE_COLOR, usesMutationLabels: () => usesMutationLabels(), formatMeasureValue
+  });
 
-  function showPopup(node, cluster = false) {
-    find(".msnw-selection-actions").hidden = true;
-    const content = find(".msnw-popup-content");
-    content.replaceChildren();
-    const title = document.createElement("h3");
-    let labelId = node.id;
-    if (!cluster && node.members?.length === 1) {
-      labelId = node.members[0];
-    }
-    const nodeType = cluster ? "Cluster" : "Sample";
-    title.textContent = `${nodeType} ${labelId}`;
-    content.append(title);
-    const details = document.createElement("p");
-    details.textContent = `${node.frequency ?? node.sampleIds.length} samples / ${((node.missingRate ?? 0) * 100).toFixed(1)}% missing sites`;
-    content.append(details);
-    if (Number.isFinite(stats?.variantSites)) {
-      const variants = document.createElement("p");
-      variants.textContent = `Variant sites: ${stats.variantSites}`;
-      content.append(variants);
-    }
+  interactionController = createInteractionController({
+    d3, find, control, svg, lassoPath,
+    getStats: () => stats,
+    getColorField: () => colorField,
+    getRenderedNodes: () => rendered.nodes,
+    getBoundaries: () => boundaries,
+    getClusters: () => clusters,
+    getView: () => view,
+    getWidth: () => width,
+    getHeight: () => height,
+    getZoom: () => d3.zoomTransform(svg.node()),
+    getNodeSelection: () => nodeSelection,
+    getBoundarySelection: () => boundarySelection,
+    getSelected: () => selected,
+    getLastSelected: () => lastSelected,
+    setLastSelected: (node) => { lastSelected = node; },
+    getDragging: () => dragging,
+    setDragging: (value) => { dragging = value; },
+    getMembers: members,
+    getClusterExpansion: () => clusterExpansion,
+    isClusterExpanded: (id) => isClusterExpanded(id),
+    snapshotRenderedNodes,
+    render: (options) => render(options),
+  });
 
-    const ids = document.createElement("p");
-    ids.className = "msnw-ids";
-    ids.textContent = node.sampleIds.join(", ");
-    content.append(ids);
-    const heading = document.createElement("h4");
-      if (control("color").value) {
-        heading.textContent = `Composition: ${control("color").value}`;
-      } else {
-        heading.textContent = "Metadata summary";
-      }
-    content.append(heading);
-    const table = document.createElement("table");
-    for (const [field, summary] of Object.entries(summarizeMetadata(node.records ?? []))) {
-      const row = table.insertRow();
-      row.insertCell().textContent = field;
-
-      // if numeric, show mean and variance; if date, show min and max; otherwise, show proportions of each category.
-      row.insertCell().textContent = summary.type === "numeric" ?
-        `Mean ${summary.mean.toFixed(3)} / variance ${summary.variance.toFixed(3)} (n=${summary.count})` : summary.type === "date" ?
-        `From ${summary.min} to ${summary.max} (n=${summary.count})` : Object.entries(summary.proportions).map(([value, proportion]) => `${value}: ${(proportion * 100).toFixed(1)}%`).join(", ") || "No values";
-    }
-    content.append(table);
-    if (!cluster) {
-      const heading = document.createElement("h4");
-      heading.textContent = "Sample records";
-      content.append(heading);
-      for (const record of node.records ?? []) {
-        const line = document.createElement("p");
-        line.textContent = Object.entries(record).map(([key, value]) => `${key}: ${value}`).join(" / ");
-        content.append(line);
-      }
-    }
-    find(".msnw-popup").hidden = false;
-  }
-
-  function select(node, ids) {
-    closePopup();
-    // if the node is already selected, remove it; otherwise, add it to the selection.
-    const remove = ids.every((id) => selected.has(id));
-    ids.forEach((id) => {
-      if (remove) {
-        selected.delete(id);
-      } else {
-        selected.add(id);
-      }
-    });
-    lastSelected = node;
-    updateSelection();
-  }
-
-  const isBoundarySelected = (d) => d.members.every((id) => selected.has(id));
-
-  function selectedClusterIds() {
-    const ids = new Set();
-    selected.forEach((id) => {
-      const clusterId = clusters.get(id);
-      if (clusterId !== undefined) {
-        ids.add(String(clusterId));
-      }
-    });
-    return [...ids].filter((id) => [...clusters.values()].filter((clusterId) => String(clusterId) === id).length > 1);
-  }
-
-  function updateSelection() {
-    nodeSelection?.select("circle").attr("stroke", (d) => {
-      if (isSelected(d)) {
-        return "#172e35";
-      }
-      return "#fff";
-    }).attr("stroke-width", (d) => isSelected(d) ? 3 : 1.5);
-    boundarySelection?.attr("stroke", (d) => {
-      if (isBoundarySelected(d)) {
-        return "#172e35";
-      }
-      return "#287b78";
-    }).attr("stroke-width", (d) => isBoundarySelected(d) ? 2.5 : 1);
-    updateHideButton();
-  }
-
-  function updateHideButton() {
-    const actions = find(".msnw-selection-actions");
-    const hide = find(".msnw-hide");
-    const expand = find(".msnw-expand");
-    // hide the button if dragging, nothing is selected, or the popup is open
-    actions.hidden = dragging || !selected.size || !lastSelected || !find(".msnw-popup").hidden;
-    if (actions.hidden) {
-      return;
-    }
-    const ids = selectedClusterIds();
-    const expandTarget = ids.length ? ids.some((id) => !isClusterExpanded(id)) : true;
-    expand.disabled = !ids.length;
-    expand.setAttribute("aria-label", `${expandTarget ? "Expand" : "Contract"} selected clusters`);
-    expand.title = `${expandTarget ? "Expand" : "Contract"} selected clusters`;
-    expand.querySelector(".msnw-sr-only").textContent = `${expandTarget ? "Expand" : "Contract"} selected clusters`;
-    const point = d3.zoomTransform(svg.node()).apply([lastSelected.x ?? width / 2, lastSelected.y ?? height / 2]);
-    actions.style.left = `${Math.max(8, Math.min(width - 180, point[0] + 15))}px`;
-    actions.style.top = `${Math.max(8, Math.min(height - 40, point[1] - 30))}px`;
-  }
-
-  // set up event handlers for nodes and boundaries, with optional guards for click events
-  function wireNodeEvents(selection, { idsOf, clusterOf }) {
-    return selection
-      .on("click", (event, d) => {
-        event.stopPropagation();
-        select(d, idsOf(d));
-      })
-      .on("dblclick", (event, d) => {
-        event.stopPropagation();
-        showPopup(d, clusterOf(d));
-      })
-      .on("keydown", (event, d) => {
-        if (event.key === " " || event.key === "Spacebar") {
-          event.preventDefault();
-          event.stopPropagation();
-          select(d, idsOf(d));
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          showPopup(d, clusterOf(d));
-        }
-      });
-  }
+  const layoutController = createLayoutController({
+    d3, control, find, layer, zoom, layoutSettingsByDataset,
+    getCurrentSource: () => currentSource,
+    getDestroyed: () => destroyed,
+    getWidth: () => width,
+    getHeight: () => height,
+    getRenderedNodes: () => rendered.nodes,
+    getRenderedLinks: () => rendered.links,
+    getNormalizedEdgeWeight: (link) => normalizedEdgeWeight(link.weight, link),
+    getRadius: () => radius,
+    getNodeSelection: () => nodeSelection,
+    getBoundarySelection: () => boundarySelection,
+    getSelected: () => selected,
+    isSelected: interactionController.isSelected,
+    setLastSelected: (node) => { lastSelected = node; },
+    closePopup: interactionController.closePopup,
+    updateHideButton: interactionController.updateHideButton,
+    updateSelection: interactionController.updateSelection,
+    setDragging: (value) => { dragging = value; },
+  });
 
   // map edge weights to colors using a linear scale from the palette
   function edgeDomainForLink(link) {
-    if (!(edgeDomain instanceof Map)) return edgeDomain;
-    const sourceId = typeof link.source === "object" ? link.source.id : link.source;
-    const sourceIndex = graph?.getNodeAttribute(sourceId, "sourceIndex");
-    return edgeDomain.get(sourceIndex) ?? [0, 1];
+    return edgeDomain;
   }
 
   function colorForEdge(weight, link) {
@@ -1177,20 +679,11 @@ export function msnWidget(container, datasets = [], options = {}) {
     return EDGE_COLOR(Math.max(0, Math.min(1, normalized)));
   }
 
-  function displaysSimilarity() {
-    return stats?.kind === "matrix" && activeMeasure.type === "similarity";
-  }
-
-  function displayedEdgeValue(weight) {
-    return displaysSimilarity() ? 1 - weight : weight;
-  }
-
   function edgeLabel(link) {
-    if (activeMeasure.mixed) return "";
-    if (stats?.kind === "matrix") {
-      return formatMeasureValue(activeMeasure.type === "similarity" ? 1 - link.weight : link.weight);
+    if (edgeDisplay === "mutation" && link.mutationCount > 10) { // show mutation count for edges with more than 10 mutations
+      return formatMeasureValue(link.mutationCount);
     }
-    return formatMeasureValue(displayedEdgeValue(link.weight));
+    return formatMeasureValue(displayValue(link.weight, edgeDisplay)); // show the edge weight for other edges
   }
 
   const usesMutationLabels = () => edgeDisplay === "mutation" && canShowMutationCounts;
@@ -1200,11 +693,15 @@ export function msnWidget(container, datasets = [], options = {}) {
   function positionEdgeHashes(selection) {
     selection.attr("transform", (link) => {
       const { source, target } = link;
+      if (![source.x, source.y, target.x, target.y].every(Number.isFinite)) {
+        return null;
+      }
       const angle = Math.atan2(target.y - source.y, target.x - source.x) * 180 / Math.PI;
       return `translate(${(source.x + target.x) / 2},${(source.y + target.y) / 2}) rotate(${angle})`;
     }).selectAll("line").attr("x1", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("x2", (_, index, lines) => (index - (lines.length - 1) / 2) * 5).attr("y1", -4).attr("y2", 4);
   }
 
+  // determine whether a cluster is expanded based on the clusterExpansion map or the current view mode
   const isClusterExpanded = (id) => {
     if (clusterExpansion.has(id)) {
       return clusterExpansion.get(id);
@@ -1212,30 +709,21 @@ export function msnWidget(container, datasets = [], options = {}) {
     return view === "full";
   };
 
-  function setClusterExpansion(ids, expanded) {
-    const transitionFrom = snapshotRenderedNodes();
-    ids.forEach((id) => clusterExpansion.set(String(id), expanded));
-    selected.clear();
-    lastSelected = null;
-    render({ transitionFrom });
-  }
-
   // Derive a mixed display graph: each post-MSN cluster may remain contracted or expand independently.
   function deriveDisplayGraph() {
     const display = deriveMixedDisplayGraph({ graph, hidden, distanceCutoff, globalExpanded: view === "full", overrides: clusterExpansion });
     clusters = display.clusters;
     rendered = display.rendered;
     const domains = cacheForDataset(edgeDomainByDataset, currentSource);
-    edgeDomain = domains.get(measureCacheKey(activeMeasure)) ?? d3.extent(graph?.edges().map((key) => graph.getEdgeAttribute(key, "weight")) ?? []);
+    edgeDomain = domains.get(displayCacheKey()) ?? d3.extent(graph?.edges().map((key) => graph.getEdgeAttribute(key, "weight")) ?? []);
     if (Array.isArray(edgeDomain) && !Number.isFinite(edgeDomain[0])) {
       edgeDomain = [0, 1];
     }
     boundaries = display.boundaries.filter((node) => node.expanded);
   }
 
-  function normalizedEdgeWeight(weight, link) {
+  function normalizedEdgeWeight(weight, link) { // normalize the edge weight to a value between 0 and 1 for display purposes
     const [minimum, maximum] = edgeDomainForLink(link);
-    // normalize the weight to a value between 0 and 1, clamping to the range [0, 1]
     return maximum === minimum ? 0.5 : Math.max(0, Math.min(1, (weight - minimum) / (maximum - minimum)));
   }
 
@@ -1273,14 +761,7 @@ export function msnWidget(container, datasets = [], options = {}) {
   }
 
   function snapshotRenderedNodes() {
-    return {
-      nodes: rendered.nodes.map((node) => ({
-        id: node.id,
-        members: [...(node.members ?? [node.id])],
-        x: node.x,
-        y: node.y,
-      })),
-    };
+    return { nodes: rendered.nodes.map((node) => ({ id: node.id, members: [...(node.members ?? [node.id])], x: node.x, y: node.y })) };
   }
 
   function renderBoundaries() {
@@ -1289,18 +770,19 @@ export function msnWidget(container, datasets = [], options = {}) {
       .attr("stroke", "#287b78").attr("stroke-dasharray", "4 5")
       .attr("tabindex", 0).attr("role", "button")
       .attr("aria-label", (d) => `Select cluster ${d.id}`);
-    wireNodeEvents(boundarySelection, { idsOf: (d) => d.members, clusterOf: () => true });
+    interactionController.wireNodeEvents(boundarySelection, { idsOf: (d) => d.members, clusterOf: () => true });
   }
 
   function renderLinks() {
     const mutationMode = usesMutationLabels();
+    const aboveCutoff = (d) => view === "full" && d.weight > distanceCutoff + 1e-12;
     const links = linkLayer.selectAll("line").data(rendered.links, (d) => d.id).join("line")
       .attr("stroke", mutationMode ? "#51646a" : (d) => colorForEdge(d.weight, d)).attr("stroke-width", mutationMode ? 1.5 : (d) => 1 + (1 - normalizedEdgeWeight(d.weight, d)) * 3)
       .attr("stroke-dasharray", (d) => {
         if (mutationMode) {
           return null;
         }
-        if (view === "full" && d.weight > distanceCutoff + 1e-12) {
+        if (aboveCutoff(d)) {
           return "5 4";
         }
         return null;
@@ -1309,33 +791,32 @@ export function msnWidget(container, datasets = [], options = {}) {
         if (mutationMode) {
           return 1;
         }
-        if (view === "full" && d.weight > distanceCutoff + 1e-12) {
+        if (aboveCutoff(d)) {
           return 0.65;
         }
         return 1;
       });
-    links.selectAll("title").data((d) => [d]).join("title").text((d) => stats?.kind === "matrix" && activeMeasure.mixed ? "Mixed distance measures; edge values are not directly comparable"
-      : stats?.kind === "matrix"
-        ? `${activeMeasure.title}: ${formatMeasureValue(activeMeasure.type === "similarity" ? 1 - d.weight : d.weight)}`
-        : `${activeMeasure.title}: ${edgeLabel(d)}${usesMutationLabels() && Number.isFinite(d.mutationCount) ? `; differing bases: ${d.mutationCount}` : ""}`);
+    links.selectAll("title").data((d) => [d]).join("title").text((d) => `${activeMeasure.title}: ${edgeLabel(d)}${usesMutationLabels() && Number.isFinite(d.mutationCount) ? `; mutation count: ${d.mutationCount}` : ""}`);
 
     const edgeLabels = linkLayer.selectAll(".msnw-edge-label").data(rendered.links, (d) => d.id).join("text").attr("class", "msnw-edge-label").attr("text-anchor", "middle")
       .attr("dominant-baseline", "central").attr("font-size", 8).attr("font-family", "sans-serif").attr("fill", "#51646a").attr("stroke", "#fff").attr("stroke-width", 2.5)
       .attr("stroke-linejoin", "round").attr("paint-order", "stroke").attr("aria-hidden", "true")
       .attr("pointer-events", "none").text((d) => showMutationCountLabel(d) || !showMutationHashes(d) ? edgeLabel(d) : "");
+
     const edgeHashes = linkLayer.selectAll(".msnw-edge-hashes").data(rendered.links, (d) => d.id).join("g").attr("class", "msnw-edge-hashes").attr("pointer-events", "none");
     edgeHashes.each(function (link) {
       const count = showMutationHashes(link) && !showMutationCountLabel(link) ? Math.min(10, Math.max(0, Math.round(link.mutationCount))) : 0;
       d3.select(this).selectAll("line").data(Array.from({ length: count }, (_, index) => index)).join("line")
         .attr("stroke", "#51646a").attr("stroke-width", 1.2).attr("stroke-linecap", "round");
     });
+
     positionEdgeHashes(edgeHashes);
     return { links, edgeLabels, edgeHashes };
   }
 
   function renderNodes() {
     nodeSelection = nodeLayer.selectAll(".msnw-node").data(rendered.nodes, (d) => d.id)
-      .join((enter) => { 
+      .join((enter) => { // create a new node group for each new node
         const node = enter.append("g").attr("class", "msnw-node");
         node.append("circle");
         node.append("g").attr("class", "msnw-pie");
@@ -1343,8 +824,8 @@ export function msnWidget(container, datasets = [], options = {}) {
         node.append("title");
         return node;
       })
-      .attr("tabindex", 0).attr("role", "button")
-      .attr("aria-label", (d) => {
+      .attr("tabindex", 0).attr("role", "button") // make each node focusable and give it a button role for accessibility
+      .attr("aria-label", (d) => { // set the aria-label for each node based on its type and sample count
         const cluster = d.displayKind === "cluster";
         let type = "Sample";
         if (cluster) {
@@ -1352,8 +833,10 @@ export function msnWidget(container, datasets = [], options = {}) {
         }
         return `${type} ${d.id}, ${d.frequency} samples`;
       });
-    wireNodeEvents(nodeSelection, { idsOf: members, clusterOf: (d) => d.displayKind === "cluster" });
+
+    interactionController.wireNodeEvents(nodeSelection, { idsOf: members, clusterOf: (d) => d.displayKind === "cluster" });
     nodeSelection.select("circle").attr("r", radius).attr("fill", "#287b78");
+
     nodeSelection.each(function (node) {
       const sliceData = counts(node);
       if (colorScale?.sortCategories) {
@@ -1368,6 +851,7 @@ export function msnWidget(container, datasets = [], options = {}) {
           return "#287b78";
         }).attr("pointer-events", "none");
     });
+
     nodeSelection.select("text")
       .text((node) => {
         const field = control("label").value;
@@ -1385,103 +869,21 @@ export function msnWidget(container, datasets = [], options = {}) {
     nodeSelection.select("title").text((d) => `${d.id} / ${d.frequency} samples`);
   }
 
-  // manually verified
-  function createSimulation() {
-    const layout = layoutSettingsFor(currentSource);
-    const charge = d3.forceManyBody()
-      .strength(-layout.strength)
-      .distanceMax(layout.maxDistance ?? Infinity);
-    simulation = d3
-      .forceSimulation(rendered.nodes).force("link", d3.forceLink(rendered.links).id((d) => d.id).distance((d) => 40 + normalizedEdgeWeight(d.weight, d) * 120).strength(0.65))
-      .force("charge", d3.forceManyBody().strength(-180)).force("collision", d3.forceCollide((d) => radius(d) + 14)).force("center", d3.forceCenter(width / 2, height / 2))
-      .force("bounds", () => {
-        const minimumZoom = zoom.scaleExtent()[0]; // ensure that nodes stay within the visible area of the SVG, accounting for zoom level and node radius
-        const xInset = width * (1 - 1 / minimumZoom) / 2;
-        const yInset = height * (1 - 1 / minimumZoom) / 2;
-        rendered.nodes.forEach((node) => {
-          const padding = radius(node) + 14;
-          node.x = Math.max(xInset + padding, Math.min(width - xInset - padding, node.x));
-          node.y = Math.max(yInset + padding, Math.min(height - yInset - padding, node.y));
-        });
-      });
-  }
-
-  // manually verified
-  function attachDragBehavior() {
-    const drag = d3
-      .drag()
-      .filter((event) => !event.button && !event.shiftKey && !control("lasso").checked)
-      .container(layer.node())
-      .on("start", function (event, node) {
-        dragging = true;
-        closePopup();
-        this._node = node;
-        this._moved = false;
-        this._moving = [];
-        this._start = [event.x, event.y];
-        this._last = [event.x, event.y];
-        if (!event.active) {
-          simulation.alphaTarget(0.2).restart();
-        }
-        updateHideButton();
-      })
-      // update current positions of selected nodes as the mouse moves
-      .on("drag", function (event) {
-        if(!this._moved) {
-          const dx = event.x - this._start[0], dy = event.y - this._start[1];
-          if (!dx && !dy) {
-            return;
-          }
-          const node = this._node;
-          const ids = node.members ?? [node.id];
-          if (!ids.some((id) => selected.has(id))) {
-            selected.clear();
-            ids.forEach((id) => selected.add(id));
-          }
-          lastSelected = node;
-          this._moving = rendered.nodes.filter((d) => isSelected(d));
-          this._moving.forEach((d) => { d.fx = d.x; d.fy = d.y });
-          this._moved = true;
-          this._last = [...this._start];
-          updateSelection();
-        }
-        const dx = event.x - this._last[0], dy = event.y - this._last[1];
-        if (!dx && !dy) {
-          return;
-        }
-        this._moving.forEach((d) => { d.fx += dx; d.fy += dy });
-        this._last = [event.x, event.y];
-      })
-      // clear fixed positions of selected nodes when the drag ends
-      .on("end", function (event) {
-        dragging = false;
-        if (this._moved) {
-          this._moving.forEach((d) => { d.fx = null; d.fy = null });
-        }
-        if (!event.active) {
-          simulation.alphaTarget(0);
-        }
-        updateHideButton();
-      });
-    nodeSelection.call(drag);
-    boundarySelection.call(drag);
-  }
-
-  function render({ transitionFrom = null, refreshLayout: freshLayout = false } = {}) {
+  function render({ transitionFrom = null, refreshLayout: freshLayout = false } = {}) { // render the network visualization, optionally transitioning from a previous state and refreshing the layout if specified
     if (!graph || destroyed) {
       return;
     }
-    closePopup();
+    interactionController.closePopup();
     const version = ++renderVersion;
     nodeSelection?.interrupt();
     linkLayer.selectAll("line").interrupt();
     linkLayer.selectAll(".msnw-edge-label").interrupt();
-    simulation?.stop();
+    layoutController.stop();
     dragging = false;
     deriveDisplayGraph();
     if (freshLayout) {
       positions.clear();
-      seedRefreshPositions(rendered.nodes);
+      layoutController.seedRefreshPositions(rendered.nodes);
     } else {
       restoreCachedPositions();
     }
@@ -1489,13 +891,15 @@ export function msnWidget(container, datasets = [], options = {}) {
     renderBoundaries();
     const { links, edgeLabels, edgeHashes } = renderLinks();
     renderNodes();
-    createSimulation();
+    layoutController.createSimulation();
+    const simulation = layoutController.simulation;
 
     function tick() { // update positions of nodes, links, and edge labels on each simulation tick
       links.attr("x1", (d) => d.source.x).attr("y1", (d) => d.source.y).attr("x2", (d) => d.target.x).attr("y2", (d) => d.target.y);
       edgeLabels.attr("x", (d) => (d.source.x + d.target.x) / 2).attr("y", (d) => (d.source.y + d.target.y) / 2);
       positionEdgeHashes(edgeHashes);
       nodeSelection.attr("transform", (d) => `translate(${d.x},${d.y})`);
+
       rendered.nodes.forEach((node) => {
         const center = centerOf(node.members, positions);
         const dx = center ? node.x - center.x : 0;
@@ -1505,6 +909,7 @@ export function msnWidget(container, datasets = [], options = {}) {
           positions.set(id, { x: previous.x + dx, y: previous.y + dy });
         });
       });
+
       const byId = new Map(rendered.nodes.map((node) => [node.id, node]));
       boundarySelection.each(function (cluster) {
         const nodes = cluster.members.map((id) => byId.get(id));
@@ -1513,8 +918,9 @@ export function msnWidget(container, datasets = [], options = {}) {
         cluster.r = d3.max(nodes, (d) => Math.hypot(d.x - cluster.x, d.y - cluster.y) + radius(d)) + 18;
         d3.select(this).attr("cx", cluster.x).attr("cy", cluster.y).attr("r", cluster.r);
       });
-      updateHideButton();
+      interactionController.updateHideButton();
     }
+
     if (transitionFrom && transitionStarts.size) {
       simulation.stop();
       simulation.tick(50);
@@ -1533,10 +939,11 @@ export function msnWidget(container, datasets = [], options = {}) {
           const target = targets.get(node.id);
           return `translate(${target.x},${target.y}) scale(1)`;
         });
+
       links.attr("x1", (link) => link.source.x).attr("y1", (link) => link.source.y).attr("x2", (link) => link.target.x).attr("y2", (link) => link.target.y).transition().duration(550).ease(d3.easeCubicInOut)
         .attr("x1", (link) => targets.get(link.source.id)?.x ?? link.source.x).attr("y1", (link) => targets.get(link.source.id)?.y ?? link.source.y).attr("x2", (link) => targets.get(link.target.id)?.x ?? link.target.x).attr("y2", (link) => targets.get(link.target.id)?.y ?? link.target.y);
-      // edgeLabels.transition().duration(550).ease(d3.easeCubicInOut).attr("x", (link) => ((targets.get(link.source.id)?.x ?? link.source.x) + (targets.get(link.target.id)?.x ?? link.target.x)) / 2).attr("y", (link) => ((targets.get(link.source.id)?.y ?? link.source.y) + (targets.get(link.target.id)?.y ?? link.target.y)) / 2); //
-      let remainingTransitions = rendered.nodes.length;
+      
+        let remainingTransitions = rendered.nodes.length;
       nodeTransition.on("end", () => {
         if (version !== renderVersion) {
           return;
@@ -1557,16 +964,15 @@ export function msnWidget(container, datasets = [], options = {}) {
       tick();
       simulation.on("end", autoFit);
     }
-    attachDragBehavior();
+    layoutController.attachDragBehavior();
     updateAvailability();
     find('[data-action="unhide"]').disabled = !hidden.size;
     updateCutoffControl();
-    updateSelection();
-    updateLegends();
+    interactionController.updateSelection();
+    legendRenderer.update();
     autoFit();
     find('[data-action="unhide"]').disabled = !hidden.size && !excludedSampleIds.size;
     const unhideLabel = excludedSampleIds.size ? "Restore original network" : "Unhide all";
-    find('[data-action="unhide"]').setAttribute("aria-label", unhideLabel);
     find('[data-action="unhide"]').setAttribute("title", unhideLabel);
     find('[data-action="unhide"] .msnw-sr-only').textContent = unhideLabel;
     find('[data-action="recalculate-hidden"]').disabled = !hidden.size || excludedSampleIds.size > 0;
@@ -1577,134 +983,15 @@ export function msnWidget(container, datasets = [], options = {}) {
     render({ refreshLayout: true });
   }
 
-  const makeLegendSvg = (width, height, aria, attrs = {}) => {
-    const legend = d3.create("svg").attr("width", width).attr("height", height).attr("role", "img").attr("aria-label", aria);
-    Object.entries(attrs).forEach(([key, value]) => legend.attr(key, value));
-    return legend;
-  };
-
-  const appendLegendTitle = (selection, text, transform) => {
-    const title = selection.append("text").attr("y", 12).attr("font-size", 11).attr("font-family", "sans-serif").attr("font-weight", "bold").attr("fill", "#6b8085");
-    if (transform) {
-      title.attr("transform", transform);
-    }
-    return title.text(text);
-  };
-
-  function updateLegends() {
-    const element = find(".msnw-legends");
-    element.replaceChildren();
-    element.append(legendsCollapse);
-    const add = (text, color) => {
-      const item = document.createElement("span");
-      if (color) {
-        const swatch = document.createElement("i");
-        swatch.style.background = color;
-        item.append(swatch);
-      }
-      item.append(document.createTextNode(text));
-      element.append(item);
-      return item;
-    };
-    if (colorScale?.type === "categorical") {
-      const item = add(legendTitle || colorField);
-      item.style.fontWeight = "bold";
-      item.style.fontSize = "11px";
-      colorScale.categories.slice(0, Number(control("max-colors").value)).forEach((category) => add(category, colorScale.get(category)));
-      if (colorScale.categories.length > Number(control("max-colors").value)) {
-        add("Other", colorScale.get(colorScale.categories[Number(control("max-colors").value)]));
-      }
-      if (metadata.some((row) => isMissing(row[colorField]))) {
-        add("Missing", MISSING_COLOR);
-      }
-    } else if (colorScale?.type === "continuous") {
-      const legend = makeLegendSvg(200, 52, `${legendTitle || colorField} continuous color scale`);
-      const id = `msnw-gradient-${Math.random().toString(36).slice(2)}`;
-      const gradient = legend.append("defs").append("linearGradient").attr("id", id).attr("x1", "0%").attr("x2", "100%");
-      const paletteInterpolator = getPaletteInterpolator();
-      d3.range(0, 1.001, 0.1).forEach((t) => gradient.append("stop").attr("offset", `${t * 100}%`).attr("stop-color", paletteInterpolator(t)));
-      legend.append("text").attr("x", 0).attr("y", 11).attr("font-size", 11).attr("font-weight", "bold").attr("fill", "#6b8085").text(legendTitle || colorField);
-      legend.append("rect").attr("x", 0).attr("y", 17).attr("width", 190).attr("height", 12).attr("fill", `url(#${id})`);
-      const formatLimit = (value) => colorScale.valueType === "date" ? new Date(value).toISOString().slice(0, 10) : value;
-      legend.append("text").attr("x", 0).attr("y", 43).attr("font-size", 10).text(formatLimit(colorScale.min));
-      legend.append("text").attr("x", 190).attr("y", 43).attr("font-size", 10).attr("text-anchor", "end").text(formatLimit(colorScale.max));
-      element.append(legend.node());
-
-      if (metadata.some((row) => isMissing(row[colorField]))) {
-        add("Missing", MISSING_COLOR);
-      }
-    } else {
-      add("Samples", "#287b78");
-    }
-    const sizeLegend = makeLegendSvg(sizeLegendDimensions.width, sizeLegendDimensions.height, "Node size: 1, 5, and 20 samples", { viewBox: `0 0 ${sizeLegendDimensions.width} ${sizeLegendDimensions.height}` });
-    appendLegendTitle(sizeLegend, "samples per node");
-    const frequencies = [1, 5, 20];
-    const gap = 20;
-    let currentX = 25;
-    frequencies.forEach((frequency, i) => {
-      const r = radius({ frequency });
-      if (i > 0) {
-        const prevR = radius({ frequency: frequencies[i - 1] });
-        currentX += prevR + r + gap;
-      }
-      sizeLegend.append("circle").attr("cx", currentX).attr("cy", 43).attr("r", r).attr("data-base-radius", r).attr("fill", "#dcece7").attr("stroke", "#287b78");
-      sizeLegend.append("text").attr("data-frequency", frequency).attr("x", currentX).attr("y", 85).attr("text-anchor", "middle").attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(frequency);
-    });
-    const matrixMeasure = stats?.kind === "matrix";
-    const mixedMeasure = Boolean(activeMeasure.mixed);
-    const legendTitleText = activeMeasure.title || (activeMeasure.type === "similarity" ? "Similarity" : "Distance");
-    const legendUnit = activeMeasure.unit ? ` (${activeMeasure.unit})` : "";
-    const legendDescription = mixedMeasure
-      ? "Mixed distance measures; colors scaled independently per component"
-      : `${matrixMeasure && activeMeasure.type === "similarity" ? "Edge similarity" : "Edge distance"}: ${legendTitleText}${legendUnit}`;
-    const edgeLegendAria = usesMutationLabels()
-      ? "Mutation differences shown as hash marks"
-      : mixedMeasure
-        ? legendDescription
-        : matrixMeasure
-          ? `${activeMeasure.type === "similarity" ? "Edge similarity" : "Edge distance"}: ${legendTitleText}${legendUnit}`
-          : `${legendTitleText}${legendUnit}`;
-    const similarityLegend = makeLegendSvg(240, 80, edgeLegendAria);
-    appendLegendTitle(similarityLegend, mixedMeasure ? "Mixed measures" : `${legendTitleText}${legendUnit}`);
-    const [minimumEdge, maximumEdge] = edgeDomain;
-    const edgeColor = (position) => EDGE_COLOR(1 - position);
-    edgeLegendDrawing = similarityLegend.append("g").node();
-
-    if (usesMutationLabels()) {
-      [{ x: 18, count: 1 }, { x: 78, count: 5 }, { x: 138, count: 10 }].forEach(({ x, count }) => {
-        const group = d3.select(edgeLegendDrawing).append("g").attr("transform", `translate(${x},43)`);
-        group.append("line").attr("x1", -18).attr("x2", 18).attr("stroke", "#51646a").attr("stroke-width", 1.5);
-        for (let i = 0; i < count; i++) {
-          const offset = (i - (count - 1) / 2) * 4;
-          group.append("line").attr("x1", offset).attr("x2", offset).attr("y1", -4).attr("y2", 4).attr("stroke", "#51646a").attr("stroke-width", 1.2).attr("stroke-linecap", "round");
-        }
-        group.append("text").attr("x", 0).attr("y", 27).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "#6b8085").text(count === 10 ? "10+" : count);
-      });
-    } else {
-      const [minimumEdge, maximumEdge] = edgeDomain;
-      const edgeColor = (position) => EDGE_COLOR(1 - position);
-      [0, 0.25, 0.5, 0.75, 1].forEach((position, i) => {
-        const dissimilarity = activeMeasure.type === "similarity" ? position : 1 - position;
-        d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
-      });
-      const lowValue = activeMeasure.type === "similarity" ? 1 - maximumEdge : minimumEdge;
-      const highValue = activeMeasure.type === "similarity" ? 1 - minimumEdge : maximumEdge;
-      d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(lowValue));
-      d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(highValue));
-    }
-    sizeLegendNode = sizeLegend.node();
-    element.append(sizeLegendNode, similarityLegend.node());
-    scaleSizeLegend(d3.zoomTransform(svg.node()).k);
-  }
-
   function fit() {
     if (!rendered.nodes.length) {
       return;
     }
-    const x0 = d3.min(rendered.nodes, (d) => d.x - radius(d) - 20);
+    const x0 = d3.min(rendered.nodes, (d) => d.x - radius(d) - 20); 
     const y0 = d3.min(rendered.nodes, (d) => d.y - radius(d) - 20);
-    const x1 = d3.max(rendered.nodes, (d) => d.x + radius(d) + 100);
+    const x1 = d3.max(rendered.nodes, (d) => d.x + radius(d) + 100) 
     const y1 = d3.max(rendered.nodes, (d) => d.y + radius(d) + 20);
+
     // scale to fit the graph within the viewport, with some padding
     const scale = Math.min(2, Math.max(0.05, Math.min((width - 100) / Math.max(1, x1 - x0), (height - 60) / Math.max(1, y1 - y0))));
     svg.call(zoom.transform, d3.zoomIdentity.translate(width / 2 - ((x0 + x1) / 2) * scale, height / 2 - ((y0 + y1) / 2) * scale).scale(scale));
@@ -1716,81 +1003,19 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
   }
 
-  let lassoPoints = [];
-  svg.call(
-    d3.drag()
-      .filter((event) => !event.button && (event.shiftKey || control("lasso").checked))
-      // prevent default drag behavior from interfering with lasso selection
-      .on("start", (event) => {
-        closePopup();
-        dragging = true;
-        updateHideButton();
-        lassoPoints = [[event.x, event.y]];
-      })
-      // draw the lasso path as the user drags
-      .on("drag", (event) => {
-        lassoPoints.push([event.x, event.y]);
-        lassoPath.attr("d", `${d3.line()(lassoPoints)}Z`);
-      })
-      // select nodes within the lasso when the user releases the mouse button
-      .on("end", () => {
-        const transform = d3.zoomTransform(svg.node());
-        if (lassoPoints.length > 2) {
-          // select nodes that are within the lasso polygon
-          rendered.nodes.forEach((node) => {
-            if (d3.polygonContains(lassoPoints, transform.apply([node.x, node.y]))) {
-              members(node).forEach((id) => selected.add(id));
-              lastSelected = node;
-            }
-          });
-          // also select clusters if the view is full
-          if (view === "full") {
-            boundaries.forEach((node) => {
-              if (d3.polygonContains(lassoPoints, transform.apply([node.x, node.y]))) {
-                node.members.forEach((id) => selected.add(id));
-                lastSelected = node;
-              }
-            });
-          }
-        }
-        dragging = false;
-        lassoPath.attr("d", null);
-        updateSelection();
-      }),
-  );
-  svg.on("click.clear", (event) => {
-    if (event.target === svg.node() && !event.defaultPrevented) {
-      selected.clear();
-      lastSelected = null;
-      closePopup();
-      updateSelection();
-    }
-  });
+  interactionController.installLasso();
 
   function setDistanceCutoff(value) {
-    if (activeMeasure.mixed) {
-      throw new Error("A shared distance cutoff is unavailable for combined datasets with mixed measures.");
-    }
     const numericValue = Number(value);
     if (!Number.isFinite(numericValue) || numericValue < 0) {
       throw new Error("Distance cutoff must be a finite nonnegative number.");
     }
     const transitionFrom = snapshotRenderedNodes();
-    distanceCutoff = numericValue;
-    if (currentSource) cacheForDataset(cutoffByDataset, currentSource).set(measureCacheKey(activeMeasure), distanceCutoff);
-    updateCutoffControl();
-    render({ transitionFrom });
-  }
-
-  function setThreshold(similarity) {
-    if (!supportsSimilarityThresholdCompatibility()) {
-      throw new Error("setThreshold() is only available for bounded proportion or similarity measures; use setDistanceCutoff() for count or unbounded distance measures.");
+    distanceCutoff = Math.min(cutoffMaximum(), numericValue);
+    if (currentSource) { // cache the distance cutoff for the current dataset and measure
+      cacheForDataset(cutoffByDataset, currentSource).set(displayCacheKey(), distanceCutoff);
     }
-    const value = Number(similarity);
-    if (!Number.isFinite(value) || value < 0 || value > 1) {
-      throw new Error("Similarity threshold must be between 0 and 1.");
-    }
-    return setDistanceCutoff(1 - value);
+    render({ transitionFrom }); // re-render the network with the new distance cutoff
   }
 
   function rebuildReticulation() {
@@ -1804,19 +1029,6 @@ export function msnWidget(container, datasets = [], options = {}) {
       stats.tau = tau;
     }
     render({ transitionFrom });
-  }
-
-  function setIncludeTies(value) {
-    includeTies = Boolean(value);
-    tiesInput.checked = includeTies;
-    rebuildReticulation();
-  }
-
-  function setIncludeReticulations(value) {
-    includeReticulations = Boolean(value);
-    reticulationInput.checked = includeReticulations;
-    tauSlider.disabled = !includeReticulations;
-    rebuildReticulation();
   }
 
   function setTau(value) {
@@ -1841,19 +1053,19 @@ export function msnWidget(container, datasets = [], options = {}) {
     clusterExpansion.clear();
     find('[data-action="contract-all"]').setAttribute("aria-pressed", String(view === "collapsed"));
     find('[data-action="expand-all"]').setAttribute("aria-pressed", String(view === "full"));
-    render({ transitionFrom });
+    render({ transitionFrom }); // re-render the network with the new view mode
   }
 
-  function setGroup(field = "", value) {
+  function setGroup(field = "", value) {  // set the group-by field and value, and reload the network with the new grouping
     control("group-by").value = field;
     updateGroupValues("");
     if (field && value !== undefined && value !== null) {
-      const choice = groupChoices.findIndex((item) => value === null ? item.missing : !item.missing && item.value === String(value));
+      const choice = getGroupChoices().findIndex((item) => value === null ? item.missing : !item.missing && item.value === String(value)); // find the index of the matching group choice
       if (choice >= 0) {
         control("group-value").value = String(choice);
       }
     }
-    return load(currentSource, { preserveMetadata: true, sampleIds: getGroupSampleIds() });
+    return load(currentSource, { preserveMetadata: true, sampleIds: metadataController.getGroupSampleIds() });
   }
 
   const run = (promise) => promise.catch(reportError);
@@ -1877,6 +1089,7 @@ export function msnWidget(container, datasets = [], options = {}) {
         setSettingsOpen(true);
       }
     }
+
     switch (button.dataset.action) {
       case "contract-all":
         setView("collapsed");
@@ -1885,12 +1098,12 @@ export function msnWidget(container, datasets = [], options = {}) {
         setView("full");
         break;
       case "toggle-cluster-expansion": {
-        const ids = selectedClusterIds();
+         const ids = interactionController.selectedClusterIds();
         if (!ids.length) {
           break;
         }
         const target = ids.some((id) => !isClusterExpanded(id));
-        setClusterExpansion(ids, target);
+         interactionController.setClusterExpansion(ids, target);
         break;
       }
       case "fit":
@@ -1900,7 +1113,7 @@ export function msnWidget(container, datasets = [], options = {}) {
         refreshCurrentLayout();
         break;
       case "export":
-        run(runExportPlot(control("export-format").value, exportContext));
+        run(runExportPlot(control("export-format").value, createExportModel({ svg: svg.node(), legends, plotWidth: width, plotHeight: height, hasGraph: Boolean(graph), outputWidth: Number(control("export-width").value), outputHeight: Number(control("export-height").value) })));
         break;
       case "toggle-toolbar": {
         setToolbarOpen(!toolbarOpen);
@@ -1933,13 +1146,10 @@ export function msnWidget(container, datasets = [], options = {}) {
         changePaletteStopCount(-1);
         break;
       case "close":
-        closePopup();
+         interactionController.closePopup();
         break;
       case "hide":
-        selected.forEach((id) => hidden.add(id));
-        selected.clear();
-        lastSelected = null;
-        render();
+        interactionController.hideSelection(hidden);
         break;
       case "recalculate-hidden": {
         if (!hidden.size || !graph || !currentSource) {
@@ -1970,22 +1180,28 @@ export function msnWidget(container, datasets = [], options = {}) {
       }
     }
   });
+  // listen for changes to input controls
   root.addEventListener("change", (event) => {
     const name = event.target.dataset.control;
-    if (name === "include-ties") {
-      setIncludeTies(event.target.checked);
+    if (name === "include-ties") { // update tie checkbox
+      includeTies = Boolean(event.target.checked);
+      tiesInput.checked = includeTies;
+      rebuildReticulation();
     }
-    if (name === "include-reticulations") {
-      setIncludeReticulations(event.target.checked);
+    if (name === "include-reticulations") { // update reticulation checkbox
+      includeReticulations = Boolean(event.target.checked);
+      reticulationInput.checked = includeReticulations;
+      tauSlider.disabled = !includeReticulations;
+      rebuildReticulation();
     }
-    if (name === "tau") {
+    if (name === "tau") { // update tau slider
       setTau(event.target.value);
     }
-    if (name === "edge-display") {
+    if (name === "edge-display") { // update edge measure mode
       updateNetworkMeasure(name, event.target.value);
       return;
     }
-    if (["measure-title", "measure-title-custom", "measure-unit"].includes(name)) {
+    if (["measure-title", "measure-title-custom", "measure-unit"].includes(name)) { // update edge measure title/unit
       if (name === "measure-title" && event.target.value === "Custom") {
         control("measure-title-custom").hidden = false;
         control("measure-title-custom").closest("label").hidden = false;
@@ -1995,24 +1211,24 @@ export function msnWidget(container, datasets = [], options = {}) {
       updateNetworkMeasure(name, event.target.value);
       return;
     }
-    if (name === "dataset" && event.target.value !== "") {
+    if (name === "dataset" && event.target.value !== "") { // load dataset selection
       run(load(datasetList[Number(event.target.value)]));
     }
-    if (name === "group-by" || name === "group-value") {
+    if (name === "group-by" || name === "group-value") { // update group-by or group-value controls
       if (name === "group-by") {
         updateGroupValues("");
       }
       if (currentSource) {
-        run(load(currentSource, { preserveMetadata: true, sampleIds: getGroupSampleIds() }));
+        run(load(currentSource, { preserveMetadata: true, sampleIds: metadataController.getGroupSampleIds() }));
       }
     }
-    if (["label", "font", "color"].includes(name)) {
+    if (["label", "font", "color"].includes(name)) { // update label, font, or color controls
       if (name === "color") {
         updateColorScale();
       }
       render();
     }
-    if (name === "max-colors") {
+    if (name === "max-colors") { // update max colors control
       const maximum = Math.max(2, Math.min(8, Number(event.target.value) || 2));
       event.target.value = maximum;
       paletteStops().slice(maximum).forEach((input) => input.parentElement.remove());
@@ -2020,12 +1236,12 @@ export function msnWidget(container, datasets = [], options = {}) {
       updateColorScale();
       render();
     }
-    if (name === "legend-title") {
+    if (name === "legend-title") { // update legend title
       legendTitle = event.target.value.trim();
       render();
     }
-    if (name === "metadata-table") {
-      const table = metadataTables[Number(event.target.value)];
+    if (name === "metadata-table") { // update metadata table selection
+      const table = getMetadataTables()[Number(event.target.value)];
       updateMetadataIdColumnControl();
       if (table) {
         run(Promise.resolve(setMetadata(table.rows, { replaceTable: false })));
@@ -2034,14 +1250,11 @@ export function msnWidget(container, datasets = [], options = {}) {
       }
     }
     if (name === "metadata-id-column") {
-      const table = metadataTables[Number(control("metadata-table").value)];
+      const table = getMetadataTables()[Number(control("metadata-table").value)];
       if (table?.raw && table.idColumns.includes(event.target.value)) {
         try {
-          const rows = parseMetadata(table.raw, { idColumn: event.target.value, sampleIds: allSampleIds });
-          if (rows.length && !rows.some((row) => allSampleIds.includes(row.id))) {
-            throw new Error("At least one metadata ID must match a sample ID in the dataset.");
-          }
           table.idColumn = event.target.value;
+          const rows = metadataController.createMetadataTable(table.name, table.raw, event.target.value).rows;
           table.rows = rows;
           run(Promise.resolve(setMetadata(rows, { replaceTable: false })));
         } catch (error) {
@@ -2052,9 +1265,6 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
     if (name === "input" || name === "metadata") {
       const file = event.target.files[0];
-      if (!file) {
-        return;
-      }
       const fileToken = ++fileOperation, datasetToken = request;
       run((async () => {
         const fileName = file.name.toLowerCase();
@@ -2066,14 +1276,14 @@ export function msnWidget(container, datasets = [], options = {}) {
           return;
         }
         if (name === "metadata") {
-          const table = createMetadataTable(file.name, text);
+          const table = metadataController.createMetadataTable(file.name, text);
           const rows = table.rows;
           if (rows.length && !rows.some((row) => allSampleIds.includes(row.id))) {
             throw new Error("At least one metadata ID must match a sample ID in the dataset.");
           }
-          metadataTables.push(table);
+          metadataController.appendTable(table);
           updateMetadataControls();
-          control("metadata-table").value = String(metadataTables.length - 1);
+          control("metadata-table").value = String(getMetadataTables().length - 1);
           updateMetadataIdColumnControl();
           await setMetadata(rows, { replaceTable: false });
         } else {
@@ -2090,9 +1300,11 @@ export function msnWidget(container, datasets = [], options = {}) {
   });
   control("distance-cutoff").addEventListener("input", (event) => {
     const value = Number(event.target.value);
-    setDistanceCutoff(stats?.kind === "matrix" && activeMeasure.type === "similarity" ? 1 - value : value);
+    setDistanceCutoff(displayValue(value, edgeDisplay));
   });
   control("zoom").addEventListener("input", (event) => svg.call(zoom.scaleTo, Number(event.target.value)));
+
+  // listen for changes to input controls that require immediate feedback
   root.addEventListener("input", (event) => {
     if (["repulsion-strength", "repulsion-distance"].includes(event.target.dataset.control)) {
       const name = event.target.dataset.control;
@@ -2102,14 +1314,15 @@ export function msnWidget(container, datasets = [], options = {}) {
       const step = Number(input.step) || 1;
       const value = Math.max(minimum, Math.min(maximum, minimum + Math.round((Number(input.value) - minimum) / step) * step));
       input.value = String(value);
-      const layout = layoutSettingsFor(currentSource);
+      const layout = layoutController.layoutSettingsFor(currentSource);
+
       if (name === "repulsion-strength") {
         layout.strength = value;
       } else {
         layout.maxDistance = value === maximum ? null : value;
       }
-      syncLayoutControls();
-      applyLayoutSettings();
+      layoutController.syncLayoutControls();
+      layoutController.applyLayoutSettings();
     }
     if (event.target.matches("[data-palette-stop]")) {
       updatePaletteStopButtons();
@@ -2118,12 +1331,16 @@ export function msnWidget(container, datasets = [], options = {}) {
     }
   });
   updatePaletteStopButtons();
+
+  // update the dataset selection dropdown with the available datasets
   function updateDatasets() {
     const emptyLabel = datasetList.length ? "Choose a dataset" : "No dataset";
     control("dataset").replaceChildren(new Option(emptyLabel, ""));
     datasetList.forEach((dataset, i) => control("dataset").add(new Option(dataset.name ?? `Dataset ${i + 1}`, String(i))));
   }
   updateDatasets();
+
+  // update the availability of controls based on the current state
   updateAvailability();
   const resize = new ResizeObserver((entries) => {
     const nextWidth = Math.max(1, entries[0].contentRect.width);
@@ -2133,14 +1350,16 @@ export function msnWidget(container, datasets = [], options = {}) {
     height = nextHeight;
     svg.attr("width", width).attr("height", height).attr("viewBox", `0 0 ${width} ${height}`);
     zoom.extent([[0, 0], [width, height]]);
-    if (simulation) {
-      simulation.force("center", d3.forceCenter(width / 2, height / 2));
+    if (layoutController.simulation) {
+      layoutController.updateCenter();
       if (widthChanged) {
-        simulation.alpha(Math.max(simulation.alpha(), 0.1)).restart();
+        layoutController.simulation.alpha(Math.max(layoutController.simulation.alpha(), 0.1)).restart();
       }
     }
     autoFit();
   });
+
+  // observe the plot container for size changes and update the view accordingly
   resize.observe(find(".msnw-plot"));
   setView(view);
   updateCutoffControl();
@@ -2148,17 +1367,18 @@ export function msnWidget(container, datasets = [], options = {}) {
   if (datasetList.length) {
     control("dataset").value = "0";
   }
+
   // load() reports its own failures; this suppresses the unused promise rejection.
   ready.catch(() => {});
-  return { ready, load, setMetadata, setDistanceCutoff, setTau, setIncludeTies, setIncludeReticulations, setThreshold, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, exportContext), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
+  return { ready, load, setMetadata, setDistanceCutoff, setTau, setView, setGroup, fit, exportPlot: (format) => runExportPlot(format, createExportModel({ svg: svg.node(), legends, plotWidth: width, plotHeight: height, hasGraph: Boolean(graph), outputWidth: Number(control("export-width").value), outputHeight: Number(control("export-height").value) })), getGraph: () => graph ? Graph.from(structuredClone(graph.export())) : null,
     getState: () => {
-      const group = groupChoices[Number(control("group-value").value)];
-      return { threshold: supportsSimilarityThresholdCompatibility() ? 1 - distanceCutoff : null, distanceCutoff, includeTies, includeReticulations, tau, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
+      const group = getGroupChoices()[Number(control("group-value").value)];
+      return { distanceCutoff, includeTies, includeReticulations, tau, view, clusters: new Set(clusters.values()).size, groupBy: control("group-by").value, group: group ? (group.missing ? null : group.value) : undefined, hidden: [...hidden], selected: [...selected], stats: stats ? structuredClone(stats) : null};
     },
-    destroy() {
+    destroy() { // clean up and remove the visualization from the DOM
       destroyed = true;
       request++;
-      simulation?.stop();
+      layoutController.stop();
       resize.disconnect();
       svg.on(".zoom", null).on(".drag", null);
       root.remove();
@@ -2167,4 +1387,4 @@ export function msnWidget(container, datasets = [], options = {}) {
 }
 
 export { parseFasta, parseVcf, parseDistanceMatrix, parseMetadata, parseDataset, decompressCompressed, inferFormat, findMetadataIdColumns } from "./parsers.js";
-export { packDNA, distancePacked, buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, clusterByThreshold, collapseToClusterGraph, expandToSampleGraph, graphologyToD3, summarizeMetadata } from "./network.js";
+export { packDNA, distancePacked, buildDistanceMatrix, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, collapseToClusterGraph, expandToSampleGraph, graphologyToD3, summarizeMetadata } from "./network.js";

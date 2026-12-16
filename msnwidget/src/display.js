@@ -1,5 +1,6 @@
 import Graph from "graphology";
-import { clusterByDistanceCutoff, collapseToClusterGraph, expandToSampleGraph, graphologyToD3 } from "./network.js";
+import { clusterByDistanceCutoff } from "./distance.js";
+import { collapseToClusterGraph, expandToSampleGraph, graphologyToD3 } from "./graph-transform.js";
 
 export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpanded, overrides }) {
   const expanded = expandToSampleGraph(graph);

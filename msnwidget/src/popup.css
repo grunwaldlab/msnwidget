@@ -1,0 +1,56 @@
+.msnw-popup { 
+  position: absolute; 
+  z-index: 4; 
+  top: 10px; 
+  right: 10px; 
+  width: 340px; 
+  max-width: calc(100% - 20px); 
+  max-height: 85%; 
+  overflow: auto; 
+  padding: 16px; 
+  border: 1px solid #ddd; 
+  border-radius: 5px; 
+  background: #fff; 
+  box-shadow: 0 3px 12px #0002;
+}
+
+.msnw-popup > button { 
+  position: absolute; 
+  top: 5px; 
+  right: 7px; 
+  border: 0; 
+  padding: 0 5px; 
+  font-size: 20px; 
+}
+
+.msnw-popup h3 { 
+  margin: 0 22px 4px 0; 
+  font-size: 17px; 
+}
+
+.msnw-popup h4 { 
+  font-size: 11px; 
+  margin: 12px 0 4px; 
+}
+
+.msnw-popup p { 
+  font-size: 11px; 
+  overflow-wrap: anywhere; 
+}
+
+.msnw-ids { 
+  color: var(--accent); 
+}
+
+.msnw-popup table { 
+  width: 100%; 
+  font-size: 11px; 
+  border-collapse: collapse; 
+}
+
+.msnw-popup td { 
+  padding: 6px 4px; 
+  border-bottom: 1px solid #ddd; 
+  vertical-align: top; 
+  overflow-wrap: anywhere;
+}

@@ -197,14 +197,14 @@ export function parseDistanceMatrix(input) {
     : data.matrix.every((row, index) => row[index] === 1)
       ? "similarity"
       : null;
-  const matrixType = data.type ?? diagonalType;
   if (!diagonalType) {
     throw new Error("Matrix diagonal must contain only zeros (dissimilarity) or only ones (similarity).");
   }
-  if (!["distance", "similarity"].includes(matrixType)) {
-    throw new Error('Matrix type must be "distance" or "similarity".');
+  const matrixType = data.type ?? diagonalType;
+  if (!["distance", "similarity", "mixed"].includes(matrixType)) {
+    throw new Error('Matrix type must be "distance", "similarity", or "mixed".');
   }
-  if (matrixType !== diagonalType) {
+  if (matrixType !== "mixed" && matrixType !== diagonalType) {
     throw new Error(`Matrix type "${matrixType}" does not match its ${diagonalType} diagonal.`);
   }
   if (data.title !== undefined && typeof data.title !== "string") {
@@ -221,6 +221,20 @@ export function parseDistanceMatrix(input) {
   if (unit.length > 40 || /[\u0000-\u001f\u007f]/.test(unit)) {
     throw new Error("Matrix unit must be plain text of at most 40 characters.");
   }
+  const offDiagonal = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      offDiagonal.push(data.matrix[i][j]);
+    }
+  }
+  const matrixClass = diagonalType === "distance" && offDiagonal.every((value) => Number.isInteger(value) && value >= 0)
+    ? "integer"
+    : offDiagonal.every((value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value < 1)
+      ? "proportion"
+      : "mixed";
+  if (matrixClass === "mixed" && matrixType !== "mixed" && diagonalType === "similarity" && offDiagonal.some((value) => value > 1)) {
+    throw new Error('Custom similarity matrices with values above 1 must use type "mixed".');
+  }
   const matrix = new Float64Array(n * n);
   for (let i = 0; i < n; i++) {
     matrix[i * n + i] = 0;
@@ -231,7 +245,7 @@ export function parseDistanceMatrix(input) {
           ? "Similarity values in the upper triangle must be numbers between 0 and 1."
           : "Distance values in the upper triangle must be finite nonnegative numbers.");
       }
-      const distance = matrixType === "similarity" ? 1 - value : value;
+      const distance = matrixClass === "mixed" || matrixType === "mixed" ? value : matrixType === "similarity" ? 1 - value : value;
       matrix[i * n + j] = distance;
       matrix[j * n + i] = distance;
     }
@@ -241,10 +255,11 @@ export function parseDistanceMatrix(input) {
     matrix,
     kind: "matrix",
     matrixType: "dissimilarity",
-    inputMatrixType: matrixType,
+    inputMatrixType: matrixType === "mixed" || matrixClass === "mixed" ? "mixed" : matrixType,
+    matrixClass,
     measure: {
-      type: matrixType,
-      title: title || (matrixType === "similarity" ? "Similarity" : "Distance"),
+      type: matrixType === "similarity" && matrixClass !== "mixed" ? "similarity" : "distance",
+      title: title || (matrixType === "similarity" && matrixClass !== "mixed" ? "Similarity" : "Distance"),
       unit,
     },
     canShowMutationCounts: false,
@@ -317,6 +332,16 @@ export function parseMetadata(text, { idColumn, sampleIds = [] } = {}) {
 }
 
 export function combineDistanceDatasets(datasets) {
+  const kinds = new Set(datasets.map((dataset) => dataset.kind).filter(Boolean));
+  if (kinds.size > 1) {
+    throw new Error("Combined datasets must use the same data type: alignment, VCF, or matrix.");
+  }
+  if (kinds.has("matrix")) {
+    const matrixClasses = new Set(datasets.map((dataset) => dataset.matrixClass).filter(Boolean));
+    if (matrixClasses.size > 1) {
+      throw new Error("Combined matrices must use the same matrix class: integer, proportion, or mixed.");
+    }
+  }
   for (const dataset of datasets) {
     const n = dataset.samples?.length ?? 0;
     if (!dataset.matrix || dataset.matrix.length !== n * n) {

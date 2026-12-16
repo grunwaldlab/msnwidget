@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises';
 import Graph from 'graphology';
 import { gzipSync, strToU8, zipSync } from 'fflate';
 import { deriveDisplayGraph } from '../src/display.js';
+import { combineDistanceDatasets, findMetadataIdColumns, parseDataset, parseDistanceMatrix, parseFasta, parseMetadata, parseVcf } from '../src/parsers.js';
 import {
-  parseFasta, parseVcf, parseDataset, parseDistanceMatrix, parseMetadata, findMetadataIdColumns, packDNA, distancePacked,
-  buildDistanceMatrix, buildDistanceDetails, combineDistanceDatasets, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, clusterByThreshold, clusterByDistanceCutoff,
+  packDNA, distancePacked,
+  buildDistanceMatrix, buildDistanceDetails, graphFromDistanceMatrix, computeMSNFromDistanceMatrix, addReticulationEdges, clusterByDistanceCutoff,
   collapseToClusterGraph, summarizeMetadata, buildNetwork, graphologyToD3,
 } from '../src/network.js';
 
@@ -129,13 +130,10 @@ test('nested alignment datasets share metadata without merging their networks', 
   assert.equal(result.metadata[4].group, 'control');
 });
 
-test('combined sequence components with incompatible measure modes remain mixed', () => {
+test('combined sequence components require the same measure description', () => {
   const countPart = { ...parseFasta('>a\nAAAA\n>b\nAAAT'), measure: { mode: 'count' } };
   const proportionPart = { ...parseFasta('>c\nCCCC\n>d\nCCCT'), measure: { mode: 'proportion' } };
-  const result = buildNetwork({ datasets: [countPart, proportionPart] });
-  assert.equal(result.stats.components, 2);
-  assert.equal(result.stats.measure.mixed, true);
-  assert.equal(result.stats.measure.mode, undefined);
+  assert.throws(() => buildNetwork({ datasets: [countPart, proportionPart] }), /same measure description/);
 });
 
 test('combined distance datasets keep disconnected pairs independent of distance magnitude', () => {
@@ -144,7 +142,6 @@ test('combined distance datasets keep disconnected pairs independent of distance
   const result = buildNetwork({ datasets: [first, second] });
   assert.equal(result.stats.components, 2);
   assert.equal(result.graph.size, 2);
-  assert.notEqual(result.stats.measure.mixed, true);
   assert.equal(result.distanceMatrix, null);
   assert.equal(result.genotypeDistanceMatrix, null);
 
@@ -167,15 +164,28 @@ test('combined distance datasets keep disconnected pairs independent of distance
     connectivityMatrix: combined.connectivityMatrix,
   }).size, 2);
 
-  const mixed = buildNetwork({
+  assert.throws(() => buildNetwork({
     datasets: [
       first,
       parseDistanceMatrix({ ids: ['x', 'y'], matrix: [[0, 9], [9, 0]], title: 'Geographic distance', unit: 'km' }),
     ],
-  });
-  assert.equal(mixed.stats.measure.mixed, true);
-  assert.deepEqual(new Set(mixed.graph.nodes().map((id) => mixed.graph.getNodeAttribute(id, 'sourceIndex'))), new Set([0, 1]));
-  assert.equal(mixed.graph.size, 2);
+  }), /same measure description/);
+});
+
+test('combined datasets require matching source and matrix classes', () => {
+  const alignment = parseFasta('>a\nAAAA\n>b\nAAAT');
+  const variants = parseVcf('##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t1/1');
+  assert.throws(() => buildNetwork({ datasets: [alignment, variants] }), /same data type/);
+
+  const integer = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 2], [2, 0]] });
+  const proportion = parseDistanceMatrix({ ids: ['c', 'd'], matrix: [[0, 0.2], [0.2, 0]] });
+  const mixed = parseDistanceMatrix({ ids: ['e', 'f'], type: 'mixed', matrix: [[0, 1.5], [1.5, 0]] });
+  assert.equal(integer.matrixClass, 'integer');
+  assert.equal(proportion.matrixClass, 'proportion');
+  assert.equal(mixed.matrixClass, 'mixed');
+  assert.throws(() => buildNetwork({ datasets: [integer, proportion] }), /same matrix class/);
+  assert.throws(() => buildNetwork({ datasets: [integer, mixed] }), /same matrix class/);
+  assert.doesNotThrow(() => buildNetwork({ datasets: [integer, parseDistanceMatrix({ ids: ['g', 'h'], matrix: [[0, 7], [7, 0]] })] }));
 });
 
 test('parseDataset accepts gzip files and ZIP archives with exactly one FASTA', () => {
@@ -261,10 +271,11 @@ test('matrix measures preserve arbitrary distances and require explicit semantic
   assert.equal(unitEdge.graph.getEdgeAttribute(unitEdge.graph.edges()[0], 'weight'), 1);
 
   const fractional = parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 1.75], [1.75, 0]] });
+  assert.equal(fractional.matrixClass, 'mixed');
   assert.equal(buildNetwork(fractional).graph.getEdgeAttribute(buildNetwork(fractional).graph.edges()[0], 'weight'), 1.75);
   assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 0.8], [0.8, 1]], type: 'distance' }), /does not match/);
   assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[0, 2], [2, 0]], type: 'similarity' }), /does not match/);
-  assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 1.2], [1.2, 1]], type: 'similarity' }), /between 0 and 1/);
+  assert.throws(() => parseDistanceMatrix({ ids: ['a', 'b'], matrix: [[1, 1.2], [1.2, 1]], type: 'similarity' }), /Custom similarity/);
 });
 
 test('distance scaling preserves deterministic MSN topology and cutoff units stay raw', () => {
@@ -279,7 +290,6 @@ test('distance scaling preserves deterministic MSN topology and cutoff units sta
   assert.deepEqual(second.edges().map((key) => second.getEdgeAttribute(key, 'weight')).sort((a, b) => a - b), [15, 15]);
   assert.equal(new Set(clusterByDistanceCutoff(first, 1).values()).size, 3);
   assert.equal(new Set(clusterByDistanceCutoff(first, 2).values()).size, 1);
-  assert.equal(new Set(clusterByThreshold(first, 0).values()).size, 3);
   const disconnectedSentinel = [0, Infinity, Infinity, Infinity, 0, 1, Infinity, 1, 0];
   assert.throws(() => computeMSNFromDistanceMatrix(samples, disconnectedSentinel), /finite nonnegative/);
   assert.throws(() => computeMSNFromDistanceMatrix(samples, disconnectedSentinel, { allowDisconnected: true }), /finite nonnegative/);

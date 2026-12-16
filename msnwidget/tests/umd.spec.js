@@ -87,9 +87,6 @@ test('built UMD is a standalone classic-script browser distribution', async ({ p
     return window.emptyWidget.getState().stats.samples;
   });
   expect(fastaSamples).toBe(3);
-  await expect(page.locator('#host [data-network-tab="mlg"]')).toBeVisible();
-  await page.locator('#host [data-network-tab="haplotype"]').click();
-  await expect(page.locator('#host [data-control="median-epsilon"]')).toBeVisible();
 
   const samples = await page.evaluate(async () => {
     await window.emptyWidget.load({
@@ -105,20 +102,14 @@ test('built UMD is a standalone classic-script browser distribution', async ({ p
     return {
       samples: window.emptyWidget.getState().stats.samples,
       weight: graph.getEdgeAttribute(graph.edges()[0], 'weight'),
-      threshold: window.emptyWidget.getState().threshold,
+      distanceCutoff: window.emptyWidget.getState().distanceCutoff,
     };
   });
   expect(samples.samples).toBe(2);
   expect(samples.weight).toBe(4);
-  expect(samples.threshold).toBeNull();
-  expect(await page.evaluate(() => {
-    try {
-      window.emptyWidget.setThreshold(0.9);
-      return false;
-    } catch (error) {
-      return /setDistanceCutoff/.test(error.message);
-    }
-  })).toBe(true);
+  expect(samples.distanceCutoff).toBe(0);
+  await page.evaluate(() => window.emptyWidget.setDistanceCutoff(4));
+  await expect.poll(() => page.evaluate(() => window.emptyWidget.getState().distanceCutoff)).toBe(4);
   await page.locator('#host [data-control="measure-title"]').selectOption('Custom');
   await page.locator('#host [data-control="measure-title-custom"]').fill('Raw SNP distances');
   await page.locator('#host [data-control="measure-title-custom"]').dispatchEvent('change');

@@ -38,7 +38,6 @@ These options are consumed by the current widget implementation:
 | `algorithm` | Network algorithm; defaults to `"prim"`. |
 | `medianEpsilon` | Initial median-joining epsilon. |
 | `distanceCutoff` | Initial algorithmic distance cutoff. |
-| `threshold` | Legacy similarity threshold, only valid for supported bounded measures. |
 | `colorBy` | Initial metadata color field when that field is available. |
 | `color_by_list` | Optional allowed metadata fields, used by the R wrapper integration. |
 
@@ -52,7 +51,6 @@ Unknown/unsupported settings should not be assumed to change behavior. For scien
 | `load(source, settings?)` | Asynchronously replace the active dataset; returns a promise. |
 | `setMetadata(rows, options?)` | Set metadata; can be awaited. Options include `replaceTable` and `idColumn`. |
 | `setDistanceCutoff(value)` | Set algorithmic distance cutoff. |
-| `setThreshold(similarity)` | Legacy bounded-similarity threshold; may throw for unsupported measures. |
 | `setNetworkMode(value)` / `setMode(value)` | Select network mode (currently `"mlg"` or `"haplotype"`). |
 | `setMedianEpsilon(value)` | Change median-joining epsilon. |
 | `setView(value)` | Set collapsed or expanded network view. |

@@ -7,12 +7,31 @@ export function download(blob, extension) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function appendOverlayLegends(ctx, copy) {
-  const box = ctx.find(".msnw-legends");
+export function createExportModel({ svg, legends, plotWidth, plotHeight, hasGraph, outputWidth, outputHeight }) {
+  const model = {
+    svg,
+    legends,
+    plotWidth,
+    plotHeight,
+    hasGraph,
+    outputWidth,
+    outputHeight,
+  };
+  return Object.freeze(model);
+}
+
+function validateOutputDimensions({ outputWidth, outputHeight }) {
+  if (outputWidth < 200 || outputWidth > 4096 || outputHeight < 200 || outputHeight > 4096) {
+    throw new Error("Export dimensions must be between 200 and 4096 pixels.");
+  }
+}
+
+function appendOverlayLegends(model, copy) {
+  const box = model.legends;
   const boxRect = box.getBoundingClientRect();
-  const svgRect = ctx.svg.node().getBoundingClientRect();
-  const sx = ctx.width / svgRect.width;
-  const sy = ctx.height / svgRect.height;
+  const svgRect = model.svg.getBoundingClientRect();
+  const sx = model.plotWidth / svgRect.width;
+  const sy = model.plotHeight / svgRect.height;
   const x = (boxRect.left - svgRect.left) * sx;
   const y = (boxRect.top - svgRect.top) * sy;
   const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -74,10 +93,10 @@ function appendOverlayLegends(ctx, copy) {
   copy.append(group);
 }
 
-export function snapshot(ctx) {
-  const copy = ctx.svg.node().cloneNode(true);
+export function snapshot(model) {
+  const copy = model.svg.cloneNode(true);
   copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  copy.setAttribute("viewBox", `0 0 ${ctx.width} ${ctx.height + 100}`);
+  copy.setAttribute("viewBox", `0 0 ${model.plotWidth} ${model.plotHeight + 100}`);
   copy.querySelectorAll("[tabindex]").forEach((el) => el.removeAttribute("tabindex"));
   const background = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   background.setAttribute("width", "100%");
@@ -94,21 +113,18 @@ export function snapshot(ctx) {
     element.textContent = text;
     copy.append(element);
   };
-  appendOverlayLegends(ctx, copy);
-  const y = ctx.height + 100;
-  const totalHeight = Math.max(ctx.height + 100, y + 100);
-  const outputWidth = Number(ctx.control("export-width").value), outputHeight = Number(ctx.control("export-height").value);
-  if (outputWidth < 200 || outputWidth > 4096 || outputHeight < 200 || outputHeight > 4096) {
-    throw new Error("Export dimensions must be between 200 and 4096 pixels.");
-  }
-  copy.setAttribute("width", outputWidth);
-  copy.setAttribute("height", outputHeight);
+  appendOverlayLegends(model, copy);
+  validateOutputDimensions(model);
+  const y = model.plotHeight + 100;
+  const totalHeight = Math.max(model.plotHeight + 100, y + 100);
+  copy.setAttribute("width", model.outputWidth);
+  copy.setAttribute("height", model.outputHeight);
   copy.setAttribute("preserveAspectRatio", "xMidYMid meet");
-  copy.setAttribute("viewBox", `0 0 ${ctx.width} ${totalHeight}`);
+  copy.setAttribute("viewBox", `0 0 ${model.plotWidth} ${totalHeight}`);
   return copy;
 }
 
-export async function exportPdf(ctx, copy) {
+export async function exportPdf(copy) {
   const [{ jsPDF }] = await Promise.all([import("jspdf"), import("svg2pdf.js")]);
   const outputWidth = Number(copy.getAttribute("width")), outputHeight = Number(copy.getAttribute("height"));
   const pdf = new jsPDF({ orientation: outputWidth > outputHeight ? "landscape" : "portrait", unit: "pt", format: [outputWidth, outputHeight] });
@@ -116,7 +132,7 @@ export async function exportPdf(ctx, copy) {
   pdf.save("minimum-spanning-network.pdf");
 }
 
-export async function exportPng(ctx, blob, copy) {
+export async function exportPng(blob, copy) {
   const url = URL.createObjectURL(blob);
   try {
     const image = new Image();
@@ -138,21 +154,21 @@ export async function exportPng(ctx, blob, copy) {
   }
 }
 
-export async function exportPlot(format, ctx) {
-  if (!ctx.graph) {
+export async function exportPlot(format, model) {
+  if (!model.hasGraph) {
     throw new Error("No network to export.");
   }
-  const copy = snapshot(ctx);
+  const copy = snapshot(model);
   if (format === "svg") {
     download(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml;charset=utf-8" }), "svg");
     return;
   }
   if (format === "pdf") {
-    await exportPdf(ctx, copy);
+    await exportPdf(copy);
     return;
   }
   if (format !== "png") {
     throw new Error("Export format must be svg, png, or pdf.");
   }
-  await exportPng(ctx, new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml;charset=utf-8" }), copy);
+  await exportPng(new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml;charset=utf-8" }), copy);
 }

@@ -1,0 +1,9 @@
+@media (max-width: 650px) {
+  .msnw-tabs { gap: 8px; padding: 4px 6px; padding-right: 44px; }
+  .msnw-tabs button { flex: 0 0 auto; }
+  .msnw-panel { gap: 6px; }
+  .msnw-panel label { flex-wrap: wrap; }
+  .msnw-floating { left: 6px; top: 6px; width: 190px; }
+  .msnw-popup { top: 6px; right: 6px; max-width: calc(100% - 12px); }
+  .msnw-legends { right: 6px; bottom: 6px;}
+}

@@ -8,7 +8,7 @@ These forms have different meanings:
 
 - Pass one descriptor to initialize one dataset.
 - Pass an array of descriptors to populate the Data menu so users can switch among independent datasets.
-- Pass one descriptor containing `{ datasets: [...] }` to combine multiple source datasets into a single network. Inputs are converted to distance matrices and combined block-diagonally; different sources remain disconnected. Sample IDs must be unique across sources. Metadata rows merge by sample ID; conflicting duplicate values are rejected.
+- Pass one descriptor containing `{ datasets: [...] }` to combine multiple source datasets into a single network. Sources must all be alignments, all be VCF datasets, or all be matrices. Matrix sources must also share the same matrix class: integer, proportion, or mixed. Inputs are converted to distance matrices and combined block-diagonally; different sources remain disconnected. Sample IDs must be unique within each source and are namespaced in the combined graph. Metadata rows merge by sample ID; conflicting duplicate values are rejected.
 
 ```js
 const widget = window.msnwidget.msnWidget("#network", [

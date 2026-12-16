@@ -154,9 +154,9 @@ msnWidget('#network', { fasta: fastaText }, {
 });
 ```
 
-**Post-MSN clustering and cutoffs:** The cutoff uses single linkage on MSN edges: edges at or below the cutoff join nodes in the same component. `setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units (counts in sequence count mode). The cutoff readout and numerical edge legend use the selected measure and unit. Similarity matrices show a similarity threshold in the UI while applying the equivalent algorithmic distance cutoff internally. The legacy `setThreshold(similarity)` API remains for sequence proportion mode and bounded `[0, 1]` matrices; it throws for sequence count mode and unbounded distance matrices, and `getState().threshold` is `null` there. Expanded view shows all samples and MSN edges, with above-cutoff edges dashed. Clustered view collapses post-MSN components.
+**Post-MSN clustering and cutoffs:** The cutoff uses single linkage on MSN edges: edges at or below the cutoff join nodes in the same component. `setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units (counts in sequence count mode). The cutoff readout and numerical edge legend use the selected measure and unit. Similarity matrices can display edge similarity while applying the equivalent algorithmic distance cutoff internally. Expanded view shows all samples and MSN edges, with above-cutoff edges dashed. Clustered view collapses post-MSN components.
 
-Combined datasets with incompatible measure descriptions are marked as mixed; no shared unit or global cutoff is asserted. Edge stroke width/color are unitless visual encodings of selected weights. Decimal values are displayed to three significant digits; branch labels show numbers without units, while units appear in the legend title and cutoff readout. In FASTA haplotype view, hash marks remain a separate differing-base count annotation alongside the selected measure labels.
+Combined datasets must use the same source type: alignment with alignment, VCF with VCF, or matrix with matrix. Matrix combinations must also use the same class: integer, proportion, or mixed. Incompatible combinations are rejected before network construction. Accepted combined datasets remain disconnected block-diagonal components; no cross-source distances are invented. Edge stroke width/color are unitless visual encodings of selected weights. Decimal values are displayed to three significant digits; branch labels show numbers without units, while units appear in the legend title and cutoff readout. In FASTA haplotype view, hash marks remain a separate differing-base count annotation alongside the selected measure labels.
 
 ## Interactions
 
@@ -175,7 +175,7 @@ Combined datasets with incompatible measure descriptions are marked as mixed; no
 
 ## Modules
 
-- `src/index.js`: widget factory and public API. `src/parsers.js` contains FASTA, VCF, matrix, metadata, and unified decompression parsing; `decompressCompressed` extracts parsable entries and `parseDataset` recurses on them. `src/utils.js` contains parser-independent helpers; `src/network.js` contains distances, MSN algorithms, linkage, aggregation, and D3 conversion. `network.js` is exported through `msnwidget/core` for use without a DOM.
+- `src/index.js`: widget factory and browser public API. `src/core.js` is the DOM-free public entrypoint for parser and network APIs. `src/parsers.js` contains FASTA, VCF, matrix, metadata, and unified decompression parsing; `decompressCompressed` extracts parsable entries and `parseDataset` recurses on them. `src/utils.js` contains parser-independent helpers; `src/network.js` contains distances, MSN algorithms, linkage, aggregation, and D3 conversion.
 - `src/widget.css`: widget styles. `offline-demo.html` demonstrates the self-contained IIFE distribution.
 - `src/demo.js`: deterministic 60-sample demonstration without the prototype's expensive startup benchmark.
 - `tests/network.test.js`: algorithm and input validation tests.
