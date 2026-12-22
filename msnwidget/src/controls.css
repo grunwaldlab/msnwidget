@@ -241,3 +241,7 @@
   width: 120px; 
   accent-color: var(--accent);
 }
+
+.btn-sub {
+  margin-top: 50px
+}

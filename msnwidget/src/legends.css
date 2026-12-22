@@ -24,8 +24,9 @@
 
 .msnw-legend-collapse {
   position: absolute;
-  top: 5px;
+  top: 3px;
   right: 5px;
+  bottom: 5px;
   z-index: 1;
   width: 24px;
   height: 20px;
@@ -36,6 +37,11 @@
   font-size: 18px;
   line-height: 16px;
   cursor: pointer;
+}
+
+.msnw-legend-collapse:nth-child(1) {
+  font-size: 14px;
+  color: var(--accent);
 }
 
 .msnw-legends > :not(.msnw-legend-collapse) {

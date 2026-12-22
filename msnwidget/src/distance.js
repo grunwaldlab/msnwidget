@@ -4,14 +4,17 @@ import { validateSamples } from "./utils.js";
 const BASES = { A: 0, C: 1, G: 2, T: 3 };
 const MISSING = /^[NRYWSKMBDHV?.-]$/;
 
+/** Produce a stable undirected edge key independent of endpoint order. */
 function pairKey(a, b) {
   return JSON.stringify(a < b ? [a, b] : [b, a]);
 }
 
+/** Visit each upper-triangle matrix pair exactly once. */
 function forEachMatrixPair(n, fn) {
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) fn(i, j);
 }
 
+/** Validate a flattened symmetric finite distance matrix against its samples. */
 export function validateDistanceMatrix(samples, matrix) {
   const n = samples.length;
   if (!matrix || matrix.length !== n * n) throw new Error("Matrix size does not match samples.");
@@ -26,16 +29,19 @@ export function validateDistanceMatrix(samples, matrix) {
   }
 }
 
+/** Reject sequence distance metrics that the packed/profile code does not support. */
 function assertMetric(metric) {
   if (!["bitwise", "proportion"].includes(metric)) throw new Error("Unknown distance metric.");
 }
 
+/** Count set bits in a 32-bit packed base mask. */
 function popcount32(x) {
   x -= (x >>> 1) & 0x55555555;
   x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
   return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
+/** Encode called DNA bases into two-bit words plus a jointly-called mask. */
 export function packDNA(sequence) {
   if (typeof sequence !== "string" || !sequence.length) throw new Error("DNA sequence must be a nonempty string.");
   const packed = new Uint32Array(Math.ceil(sequence.length / 16));
@@ -50,6 +56,7 @@ export function packDNA(sequence) {
   return { packed, valid, length: sequence.length };
 }
 
+/** Compare packed sequences while excluding sites missing in either sample. */
 function distancePackedDetails(a, b) {
   if (a.length !== b.length) throw new Error("Packed sequences must have equal lengths.");
   let mismatches = 0, compared = 0;
@@ -62,15 +69,18 @@ function distancePackedDetails(a, b) {
   return { differences: mismatches, compared };
 }
 
+/** Return the proportion of jointly called packed sites that differ. */
 export function distancePacked(a, b) {
   const { differences, compared } = distancePackedDetails(a, b);
   return differences / compared;
 }
 
+/** Build only the distance matrix portion of sequence distance details. */
 export function buildDistanceMatrix(samples, metric = "bitwise", options = {}) {
   return buildDistanceDetails(samples, metric, options).matrix;
 }
 
+/** Build distances plus count matrices and the measure descriptor for sequence data. */
 export function buildDistanceDetails(samples, metric = "bitwise", { mode = "proportion" } = {}) {
   validateSamples(samples); assertMetric(metric);
   if (!["count", "proportion"].includes(mode)) throw new Error('Sequence measure mode must be "count" or "proportion".');
@@ -96,10 +106,11 @@ export function buildDistanceDetails(samples, metric = "bitwise", { mode = "prop
     matrix[i * n + j] = matrix[j * n + i] = distance;
     differenceCountMatrix[i * n + j] = differenceCountMatrix[j * n + i] = differences;
   }
-  return { matrix, differenceCountMatrix, mutationMatrix: alignment ? differenceCountMatrix : null, canShowDifferenceCounts: true, canShowMutationCounts: alignment,
+  return { matrix, differenceCountMatrix, mutationMatrix: differenceCountMatrix, canShowDifferenceCounts: true, canShowMutationCounts: true,
     measure: { type: "distance", mode, title: alignment ? mode === "count" ? "Different bases" : "Difference proportion" : mode === "count" ? "Different genotype calls" : "Genotype-call proportion", unit: mode === "count" ? alignment ? "bases" : "genotype calls" : "proportion" } };
 }
 
+/** Materialize every allowed matrix pair as a graph edge, retaining optional counts. */
 export function graphFromDistanceMatrix(samples, matrix, { maxWeight = Infinity, mutationMatrix = null, connectivityMatrix = null, includeSimilarity = true } = {}) {
   validateSamples(samples); validateDistanceMatrix(samples, matrix);
   if (connectivityMatrix) validateConnectivityMatrix(samples, connectivityMatrix);
@@ -115,12 +126,14 @@ export function graphFromDistanceMatrix(samples, matrix, { maxWeight = Infinity,
   return graph;
 }
 
+/** Create a minimal disjoint-set structure for component and cutoff operations. */
 function unionFind(nodes) {
   const parent = new Map(nodes.map((id) => [id, id]));
   function find(id) { let root = id; while (parent.get(root) !== root) root = parent.get(root); while (id !== root) { const next = parent.get(id); parent.set(id, root); id = next; } return root; }
   return { find, union(a, b) { const ra = find(a), rb = find(b); if (ra === rb) return false; parent.set(rb, ra); return true; } };
 }
 
+/** Run deterministic Prim within each reachable component using lazy accessors. */
 function primFromAccessors(nodeIds, getWeight, getEdgeAttributes) {
   const mst = new Graph({ type: "undirected" }); nodeIds.forEach((id) => mst.addNode(id, { ...getEdgeAttributes.node(id) }));
   if (nodeIds.length < 2) return { mst };
@@ -140,6 +153,7 @@ function primFromAccessors(nodeIds, getWeight, getEdgeAttributes) {
   return { mst };
 }
 
+/** Validate the binary symmetric mask that marks permitted matrix pairs. */
 function validateConnectivityMatrix(samples, matrix) {
   const n = samples.length;
   if (!matrix || matrix.length !== n * n) throw new Error("Connectivity matrix size does not match samples.");
@@ -149,6 +163,7 @@ function validateConnectivityMatrix(samples, matrix) {
   }
 }
 
+/** Compute a deterministic minimum spanning forest while preserving edge annotations. */
 export function computeMSNFromDistanceMatrix(samples, matrix, { includeTies = false, mutationMatrix = null, differenceCountMatrix = mutationMatrix, includeSimilarity = true, connectivityMatrix = null } = {}) {
   validateSamples(samples); validateDistanceMatrix(samples, matrix); if (connectivityMatrix) validateConnectivityMatrix(samples, connectivityMatrix);
   const n = samples.length, ids = samples.map((sample) => sample.id), indexById = new Map(ids.map((id, index) => [id, index]));
@@ -159,10 +174,14 @@ export function computeMSNFromDistanceMatrix(samples, matrix, { includeTies = fa
   });
 }
 
+/** Union MSN edges at or below the cutoff and assign stable cluster IDs. */
 export function clusterByDistanceCutoff(mst, distanceCutoff = 0.05) {
-  if (!Number.isFinite(distanceCutoff) || distanceCutoff < 0) throw new Error("Distance cutoff must be a finite nonnegative number.");
+  if (!Number.isFinite(distanceCutoff) || distanceCutoff < 0) {
+    throw new Error("Distance cutoff must be a finite nonnegative number.");
+  }
   const uf = unionFind(mst.nodes()); mst.forEachEdge((key, attrs, source, target) => { if (attrs.weight <= distanceCutoff + 1e-12) uf.union(source, target); });
   const roots = new Map(), clusters = new Map();
+  
   for (const id of mst.nodes().sort()) { const root = uf.find(id); if (!roots.has(root)) roots.set(root, `C${roots.size + 1}`); clusters.set(id, roots.get(root)); }
   return clusters;
 }

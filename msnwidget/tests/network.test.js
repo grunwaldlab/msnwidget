@@ -64,7 +64,7 @@ test('VCF compares unordered GT calls and treats partial calls as missing', () =
   assert.equal(calls.matrix[1], 0);
   assert.equal(calls.measure.title, 'Different genotype calls');
   assert.equal(calls.measure.unit, 'genotype calls');
-  assert.equal(calls.mutationMatrix, null);
+  assert.equal(calls.mutationMatrix, calls.differenceCountMatrix);
   const differentCalls = parseVcf(input.replace('0|1\t1/0', '0|0\t1/1'));
   assert.equal(buildDistanceDetails(differentCalls.samples, 'bitwise', { mode: 'count' }).matrix[1], 1);
   assert.throws(() => parseVcf(input.replace('1/1', '2/2')), /Invalid GT/);
@@ -311,7 +311,7 @@ test('dense-matrix Prim constructs an MSN with the expected minimum total weight
 
 test('network edges retain mutation counts and distance graphs retain eligible edges', () => {
   const dataset = parseFasta('>a\nAAAA\n>b\nAAAT\n>c\nTTTT');
-  const result = buildNetwork(dataset);
+  const result = buildNetwork(dataset, { measure: { mode: 'proportion' } });
   const edge = result.graph.edges().map((key) => result.graph.getEdgeAttributes(key)).find((attrs) => attrs.mutationCount === 1);
   assert.equal(edge.mutationCount, 1);
   const generic = graphFromDistanceMatrix(result.graph.nodes().map((id) => result.graph.getNodeAttributes(id)), result.distanceMatrix, { maxWeight: 0.3, mutationMatrix: result.mutationMatrix });

@@ -1,78 +1,61 @@
-const COMPRESSED_FILE_FORMATS = [
-  { suffix: ".vcf.gz", format: "vcf.gz", field: "compressedVcf" },
-  { suffix: ".fasta.gz", format: "fasta.gz", field: "compressedFasta" },
-  { suffix: ".fa.gz", format: "fasta.gz", field: "compressedFasta" },
-  { suffix: ".fas.gz", format: "fasta.gz", field: "compressedFasta" },
-  { suffix: ".fna.gz", format: "fasta.gz", field: "compressedFasta" },
-  { suffix: ".zip", format: "zip", field: "compressedArchive" },
-];
-const PLAIN_FILE_FORMATS = [
-  { suffix: ".vcf", field: "vcf" },
-  { suffix: ".json", field: "distanceMatrix" },
-  { pattern: /\.(fa|fas|fasta|fna)$/, field: "fasta" },
-];
+import { detectFileFormat } from "./file-formats.js";
 
-export function detectCompressedFile(fileName) {
-  return COMPRESSED_FILE_FORMATS.find(({ suffix }) => fileName.endsWith(suffix)) ?? null;
-}
+const FIELD_FORMATS = { fasta: "fasta", vcf: "vcf", distanceMatrix: "matrix" };
+const COMPRESSED_FIELDS = ["compressedVcf", "compressedFasta", "compressedArchive"];
 
-export function sourceFromFile(name, fileName, text, bytes, compressed) {
-  const source = { name };
-  if (compressed) {
-    source[compressed.field] = bytes;
-    source.compressedFormat = compressed.format;
-    return source;
-  }
-  const plain = PLAIN_FILE_FORMATS.find(({ suffix, pattern }) => suffix ? fileName.endsWith(suffix) : pattern.test(fileName));
-  if (!plain) {
+/** Build the widget source descriptor from file text or compressed bytes. */
+export function sourceFromFile(name, fileName, text, bytes) {
+  const detected = detectFileFormat(fileName); 
+  if (!detected?.field) { 
     throw new Error("Supported files are FASTA, compressed FASTA, VCF, VCF.GZ, ZIP containing one FASTA or VCF, and distance JSON.");
   }
-  source[plain.field] = text;
+  const source = { name };
+  if (detected.compressed) { // if compressed, handle as bytes
+    source[detected.field] = bytes; 
+    source.compressedFormat = detected.format;
+  } else {
+    source[detected.field] = text; // otherwise handle as text
+  }
   return source;
 }
 
-export function datasetPartToSource(part) {
-  if (part.compressedVcf !== undefined) {
-    return { input: part.compressedVcf, format: part.compressedFormat, metadata: part.metadata };
+/** Normalize the supported source property variants into parser input metadata. */
+function resolveSource(source) { 
+  const compressedField = COMPRESSED_FIELDS.find((field) => source[field] !== undefined);
+  if (compressedField) {
+    return { input: source[compressedField], format: source.compressedFormat, bytes: true };
   }
-  if (part.compressedFasta !== undefined) {
-    return { input: part.compressedFasta, format: part.compressedFormat, metadata: part.metadata };
+  const field = Object.keys(FIELD_FORMATS).find((key) => source[key] !== undefined);
+  if (!field) {
+    return null;
   }
-  if (part.compressedArchive !== undefined) {
-    return { input: part.compressedArchive, format: part.compressedFormat, metadata: part.metadata };
-  }
-  if (part.fasta !== undefined) {
-    return { input: part.fasta, format: "fasta", metadata: part.metadata };
-  }
-  if (part.vcf !== undefined) {
-    return { input: part.vcf, format: "vcf", metadata: part.metadata };
-  }
-  if (part.distanceMatrix !== undefined) {
-    let input = part.distanceMatrix;
-    if (typeof input !== "string") {
-      input = JSON.stringify(input);
-    }
-    return { input, format: "matrix", metadata: part.metadata };
-  }
-  return { input: part, metadata: part.metadata };
+  return {
+    input: field === "distanceMatrix" && typeof source[field] !== "string" ? JSON.stringify(source[field]) : source[field],
+    format: FIELD_FORMATS[field],
+    bytes: false,
+  };
 }
 
-export function addSourceToPayload(source, payload) {
-  if (source.compressedVcf !== undefined || source.compressedFasta !== undefined || source.compressedArchive !== undefined) {
-    Object.assign(payload, { bytes: source.compressedVcf ?? source.compressedFasta ?? source.compressedArchive, format: source.compressedFormat });
-  } else if (source.fasta !== undefined) {
-    Object.assign(payload, { text: source.fasta, format: "fasta" });
-  } else if (source.vcf !== undefined) {
-    Object.assign(payload, { text: source.vcf, format: "vcf" });
-  } else if (source.distanceMatrix !== undefined) {
-    let text = source.distanceMatrix;
-    if (typeof text !== "string") {
-      text = JSON.stringify(text);
-    }
-    Object.assign(payload, { text, format: "matrix" });
-  } else if (source.samples) {
-    payload.dataset = source;
-  } else {
-    throw new Error("Dataset requires fasta, vcf, or distanceMatrix.");
+/** Convert one combined-dataset part to the payload descriptor expected by the loader. */
+export function datasetPartToSource(part) {
+  const resolved = resolveSource(part);
+  if (!resolved) { // a parsed dataset is already usable; only descriptor-shaped parts need parser input fields.
+    return { input: part, metadata: part.metadata };
   }
+  const { bytes, ...rest } = resolved;
+  return { ...rest, metadata: part.metadata };
+}
+
+/** Attach a source descriptor to a payload without changing its text/bytes identity. */
+export function addSourceToPayload(source, payload) {
+  const resolved = resolveSource(source);
+  if (resolved) {
+    Object.assign(payload, resolved.bytes ? { bytes: resolved.input, format: resolved.format } : { text: resolved.input, format: resolved.format });
+    return;
+  }
+  if (source.samples) { // in-memory parsed datasets bypass text/bytes parsing and remain attached as the dataset object.
+    payload.dataset = source;
+    return;
+  }
+  throw new Error("Dataset requires fasta, vcf, or distanceMatrix.");
 }

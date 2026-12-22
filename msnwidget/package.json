@@ -39,7 +39,8 @@
     "src/measure-model.js",
     "src/utils.js",
     "src/exports.js",
-    "src/palette.js"
+    "src/palette.js",
+    "src/file-formats.js"
   ],
   "sideEffects": [
     "**/*.css"

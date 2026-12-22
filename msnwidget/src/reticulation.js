@@ -1,6 +1,7 @@
 import Graph from "graphology";
 import { pairKey } from "./distance.js";
 
+/** Find the current graph distance used to decide whether a candidate is reticulate. */
 function shortestWeightedPath(graph, source, target) {
   const distances = new Map(graph.nodes().map((id) => [id, Infinity]));
   const queue = [{ id: source, distance: 0 }]; distances.set(source, 0);
@@ -18,6 +19,7 @@ function shortestWeightedPath(graph, source, target) {
 
 export { shortestWeightedPath };
 
+/** Copy an MSN and optionally add exact-tie or tolerance-qualified alternate edges. */
 export function addReticulationEdges(baseGraph, samples, matrix, { includeTies = false, includeReticulations = false, tau = 0, mutationMatrix = null } = {}) {
   const graph = new Graph({ type: "undirected" });
   baseGraph.forEachNode((id, attrs) => graph.addNode(id, { ...attrs }));
@@ -28,7 +30,7 @@ export function addReticulationEdges(baseGraph, samples, matrix, { includeTies =
   for (let i = 0; i < ids.length - 1; i++) for (let j = i + 1; j < ids.length; j++) {
     if (graph.hasEdge(ids[i], ids[j])) continue;
     const weight = matrix[i * ids.length + j], isExactTie = Math.abs(weight - maxEdge) < 1e-12;
-    if (Number.isFinite(weight) && weight >= 0 && weight < 1) candidates.push({ source: ids[i], target: ids[j], weight, i, j, isExactTie });
+    if (Number.isFinite(weight) && weight >= 0) candidates.push({ source: ids[i], target: ids[j], weight, i, j, isExactTie });
   }
   candidates.sort((a, b) => a.weight - b.weight || pairKey(a.source, a.target).localeCompare(pairKey(b.source, b.target)));
   const addCandidate = (candidate, key = "reticulation") => {

@@ -1,3 +1,4 @@
+/** Validate the shared sample descriptor shape and enforce unique string IDs. */
 export function validateSamples(samples) {
   if (!Array.isArray(samples) || !samples.length) {
     throw new Error("At least one sample is required.");
@@ -11,6 +12,7 @@ export function validateSamples(samples) {
   }
 }
 
+/** Recognize the date formats accepted by metadata classification and scales. */
 export function isDateValue(value) {
   if (value instanceof Date) {
     return Number.isFinite(value.getTime());

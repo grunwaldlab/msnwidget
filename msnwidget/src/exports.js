@@ -1,3 +1,4 @@
+/** Trigger a browser download and release the temporary object URL. */
 export function download(blob, extension) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -7,31 +8,27 @@ export function download(blob, extension) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Freeze the DOM/layout contract shared by SVG, PNG, and PDF export paths. */
 export function createExportModel({ svg, legends, plotWidth, plotHeight, hasGraph, outputWidth, outputHeight }) {
-  const model = {
-    svg,
-    legends,
-    plotWidth,
-    plotHeight,
-    hasGraph,
-    outputWidth,
-    outputHeight,
-  };
+  const model = { svg, legends, plotWidth, plotHeight, hasGraph, outputWidth, outputHeight };
   return Object.freeze(model);
 }
 
+/** Enforce the browser export size bounds before serializing a snapshot. */
 function validateOutputDimensions({ outputWidth, outputHeight }) {
   if (outputWidth < 200 || outputWidth > 4096 || outputHeight < 200 || outputHeight > 4096) {
     throw new Error("Export dimensions must be between 200 and 4096 pixels.");
   }
 }
 
+/** Recreate HTML legend overlays inside the SVG coordinate system. */
 function appendOverlayLegends(model, copy) {
   const box = model.legends;
   const boxRect = box.getBoundingClientRect();
   const svgRect = model.svg.getBoundingClientRect();
   const sx = model.plotWidth / svgRect.width;
   const sy = model.plotHeight / svgRect.height;
+  // Convert DOM pixels into the SVG viewBox so HTML legends align in exported geometry.
   const x = (boxRect.left - svgRect.left) * sx;
   const y = (boxRect.top - svgRect.top) * sy;
   const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
@@ -93,6 +90,7 @@ function appendOverlayLegends(model, copy) {
   copy.append(group);
 }
 
+/** Clone the live plot, add background/legend content, and set export dimensions. */
 export function snapshot(model) {
   const copy = model.svg.cloneNode(true);
   copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
@@ -124,6 +122,7 @@ export function snapshot(model) {
   return copy;
 }
 
+/** Convert an SVG snapshot to PDF using the dynamically loaded PDF adapters. */
 export async function exportPdf(copy) {
   const [{ jsPDF }] = await Promise.all([import("jspdf"), import("svg2pdf.js")]);
   const outputWidth = Number(copy.getAttribute("width")), outputHeight = Number(copy.getAttribute("height"));
@@ -132,6 +131,7 @@ export async function exportPdf(copy) {
   pdf.save("minimum-spanning-network.pdf");
 }
 
+/** Rasterize an SVG blob at 2x resolution and download the resulting PNG. */
 export async function exportPng(blob, copy) {
   const url = URL.createObjectURL(blob);
   try {
@@ -154,6 +154,7 @@ export async function exportPng(blob, copy) {
   }
 }
 
+/** Dispatch export by format while rejecting empty plots and unsupported formats. */
 export async function exportPlot(format, model) {
   if (!model.hasGraph) {
     throw new Error("No network to export.");

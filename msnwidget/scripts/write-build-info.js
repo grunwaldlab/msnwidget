@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const outputRoot = join(packageRoot, 'dist-lib');
+/** Hash source/output bytes so build metadata can identify the exact artifacts. */
 const hash = (contents) => createHash('sha256').update(contents).digest('hex');
 
 // Node treats .js as ESM in this package. Keep the browser UMD filename and
@@ -16,6 +17,7 @@ await copyFile(
   join(outputRoot, 'msnwidget.umd.min.cjs'),
 );
 
+/** Recursively enumerate build inputs in stable order for reproducible manifests. */
 async function filesBelow(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = await Promise.all(entries.map((entry) => {

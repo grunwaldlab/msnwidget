@@ -4,9 +4,9 @@ The selected measure determines the weights used by the minimum spanning network
 
 ## Sequence inputs
 
-FASTA and VCF sequence comparisons default to the proportion of mismatching jointly called sites (pairwise deletion). A pair with no jointly called sites is rejected. The `metric` option (`bitwise` or `proportion`) selects a sequence-distance computation implementation; both produce the same DNA distance and neither selects the scientific network measure.
+FASTA and VCF sequence comparisons default to counts of mismatching jointly called sites (pairwise deletion), with the proportion of mismatching sites available as a display measure. A pair with no jointly called sites is rejected. The `metric` option (`bitwise` or `proportion`) selects a sequence-distance computation implementation; both produce the same DNA distance and neither selects the scientific network measure.
 
-The Data panel can switch sequence inputs to true pairwise difference counts. Count mode recomputes network weights using differing called bases (FASTA) or genotype calls (VCF); it is not simply a relabeling of proportions, and the network topology can change when pairs have different jointly-called denominators. VCF counts are genotype-call differences, not necessarily mutations.
+The Edge Labels control can switch sequence inputs to difference proportions. Proportion mode rebuilds network weights by dividing differences by jointly called sites; it is not simply a relabeling of counts, and the network topology can change when pairs have different jointly-called denominators. VCF counts are genotype-call differences, not necessarily mutations; the Mutation edge-label mode is available for both FASTA and VCF, and for VCF its hash marks show genotype-call differences.
 
 ## Matrix inputs
 
@@ -14,7 +14,7 @@ Matrices preserve their declared distance/similarity semantics and numeric value
 
 ## Distance cutoff and similarity display
 
-`setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units—counts in sequence count mode. The cutoff uses single linkage over MSN edges: edges at or below the cutoff connect nodes in the same component. For similarity input, the edge display can show similarity while `setDistanceCutoff` continues to use the equivalent algorithmic distance units internally.
+`setDistanceCutoff(x)` and `getState().distanceCutoff` use algorithmic distance units—counts in sequence count mode. The cutoff uses single linkage over MSN edges: edges at or below the cutoff connect nodes in the same component. Sequence proportion displays expose the full 0–1 slider scale, while count displays use the observed range in integer steps. For similarity input, the edge display can show similarity while `setDistanceCutoff` continues to use the equivalent algorithmic distance units internally.
 
 
 The minimum spanning network is built from the selected measure's actual values, without normalization. Combined sources must share a data type, and combined matrices must share an integer, proportion, or mixed matrix class. Accepted combined sources produce disconnected block-diagonal components; no cross-source distances are invented. Incompatible combinations are rejected rather than asserting a shared unit or global cutoff.

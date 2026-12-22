@@ -1,35 +1,19 @@
-export function createLayoutController({
-  d3,
-  control,
-  find,
-  layer,
-  zoom,
-  layoutSettingsByDataset,
-  getCurrentSource,
-  getDestroyed,
-  getWidth,
-  getHeight,
-  getRenderedNodes,
-  getRenderedLinks,
-  getNormalizedEdgeWeight,
-  getRadius,
-  getNodeSelection,
-  getBoundarySelection,
-  getSelected,
-  isSelected,
-  setLastSelected,
-  closePopup,
-  updateHideButton,
-  updateSelection,
-  setDragging,
-}) {
+/** Create the force-layout adapter; accessors keep it synchronized with widget state. */
+export function createLayoutController({ d3, control, find, layer, zoom, layoutSettingsByDataset, getCurrentSource, getDestroyed, getWidth, getHeight, getRenderedNodes, getRenderedLinks,
+  getNormalizedEdgeWeight, getRadius, getNodeSelection, getBoundarySelection, getSelected, isSelected, setLastSelected, closePopup, updateHideButton, updateSelection, setDragging }) {
+  
+    // Layout receives state accessors and mutators so simulation events cannot retain stale widget state.
   let simulation;
   let refreshSequence = 0;
 
   const defaultLayoutSettings = () => ({ strength: 180, maxDistance: null });
 
+  /** Retrieve settings by source object identity, creating the per-dataset cache entry. */
   function layoutSettingsFor(source) {
-    if (!source) return defaultLayoutSettings();
+    if (!source) {
+      return defaultLayoutSettings();
+    }
+    // Object identity keeps layout settings attached to the exact source, not a similarly named dataset.
     if (!layoutSettingsByDataset.has(source)) {
       layoutSettingsByDataset.set(source, defaultLayoutSettings());
     }
@@ -41,46 +25,56 @@ export function createLayoutController({
     control("repulsion-strength").value = String(layout.strength);
     find('[data-value="repulsion-strength"]').value = String(layout.strength);
     find('[data-value="repulsion-strength"]').textContent = String(layout.strength);
+
     const rangeInput = control("repulsion-distance");
     const unlimited = layout.maxDistance === null;
+
     rangeInput.value = unlimited ? rangeInput.max : String(layout.maxDistance);
     rangeInput.setAttribute("aria-valuetext", unlimited ? "Unlimited" : `${layout.maxDistance} layout units`);
+
     find('[data-value="repulsion-distance"]').value = unlimited ? "Unlimited" : String(layout.maxDistance);
     find('[data-value="repulsion-distance"]').textContent = unlimited ? "Unlimited" : String(layout.maxDistance);
   }
 
+  /** Seed a refresh deterministically enough to avoid unstable visual jumps. */
   function seedRefreshPositions(nodes) {
-    if (!nodes.length) return;
+    if (!nodes.length) {
+      return;
+    }
     const seed = (Math.imul(++refreshSequence, 0x9e3779b1) ^ nodes.length) >>> 0;
     let state = seed || 1;
     const random = () => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
       return state / 0x100000000;
     };
+
     nodes.forEach((node) => {
       node.x = getWidth() * (0.2 + random() * 0.6);
       node.y = getHeight() * (0.2 + random() * 0.6);
-      node.vx = 0;
-      node.vy = 0;
-      node.fx = null;
-      node.fy = null;
+      node.vx = 0; node.vy = 0;
+      node.fx = null; node.fy = null;
     });
   }
 
   function applyLayoutSettings() {
-    if (!getCurrentSource() || getDestroyed()) return;
+    if (!getCurrentSource() || getDestroyed()) {
+      return;
+    }
     const layout = layoutSettingsFor(getCurrentSource());
     const charge = simulation?.force("charge");
-    if (!charge) return;
+
+    if (!charge) {
+      return;
+    }
     charge.strength(-layout.strength).distanceMax(layout.maxDistance ?? Infinity);
     simulation.alpha(Math.max(simulation.alpha(), 0.25)).restart();
   }
 
+  /** Build the force simulation, including link, collision, center, and viewport bounds. */
   function createSimulation() {
     const layout = layoutSettingsFor(getCurrentSource());
-    const charge = d3.forceManyBody()
-      .strength(-layout.strength)
-      .distanceMax(layout.maxDistance ?? Infinity);
+    const charge = d3.forceManyBody().strength(-layout.strength).distanceMax(layout.maxDistance ?? Infinity);
+
     simulation = d3
       .forceSimulation(getRenderedNodes())
       .force("link", d3.forceLink(getRenderedLinks()).id((d) => d.id).distance((d) => 40 + getNormalizedEdgeWeight(d) * 120).strength(0.65))
@@ -88,9 +82,11 @@ export function createLayoutController({
       .force("collision", d3.forceCollide((d) => getRadius()(d) + 14))
       .force("center", d3.forceCenter(getWidth() / 2, getHeight() / 2))
       .force("bounds", () => {
+        // Insets compensate for the minimum zoom so nodes remain inside the visible canvas.
         const minimumZoom = zoom.scaleExtent()[0];
         const xInset = getWidth() * (1 - 1 / minimumZoom) / 2;
         const yInset = getHeight() * (1 - 1 / minimumZoom) / 2;
+        
         getRenderedNodes().forEach((node) => {
           const padding = getRadius()(node) + 14;
           node.x = Math.max(xInset + padding, Math.min(getWidth() - xInset - padding, node.x));
@@ -99,6 +95,7 @@ export function createLayoutController({
       });
   }
 
+  /** Wire multi-node dragging while preserving the controller's selection contract. */
   function attachDragBehavior() {
     const drag = d3
       .drag()

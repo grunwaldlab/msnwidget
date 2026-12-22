@@ -5,12 +5,14 @@ const SIZE_LEGEND_DIMENSIONS = { width: 190, height: 86 };
 
 const isMissing = (value) => value === undefined || value === null || value === "";
 
+/** Create an accessible SVG legend with optional sizing attributes. */
 const makeLegendSvg = (width, height, aria, attrs = {}) => {
   const legend = d3.create("svg").attr("width", width).attr("height", height).attr("role", "img").attr("aria-label", aria);
   Object.entries(attrs).forEach(([key, value]) => legend.attr(key, value));
   return legend;
 };
 
+/** Add the shared small title treatment to an SVG legend group. */
 const appendLegendTitle = (selection, text, transform) => {
   const title = selection.append("text").attr("y", 12).attr("font-size", 11).attr("font-family", "sans-serif").attr("font-weight", "bold").attr("fill", "#6b8085");
   if (transform) {
@@ -19,6 +21,7 @@ const appendLegendTitle = (selection, text, transform) => {
   return title.text(text);
 };
 
+/** Render metadata, node-size, and edge-measure legends from live controller accessors. */
 export function createLegendRenderer({ element, collapseControl, getZoomScale, getColorScale, getColorField, getLegendTitle, getMetadata, getMaxColors, getPaletteInterpolator, getRadius, getActiveMeasure, getEdgeDisplay, getEdgeDomain, getEdgeColor, usesMutationLabels, formatMeasureValue }) {
   let sizeLegendNode = null;
 
@@ -33,6 +36,7 @@ export function createLegendRenderer({ element, collapseControl, getZoomScale, g
     const radiusTotal = radii.reduce((sum, radius) => sum + radius, 0);
     const minimumWidth = 2 * horizontalMargin + 2 * radiusTotal + preferredGap * (radii.length - 1), width = Math.max(SIZE_LEGEND_DIMENSIONS.width, minimumWidth);
     const horizontalOverflow = Math.max(0, minimumWidth - SIZE_LEGEND_DIMENSIONS.width);
+    // One circle has no inter-item gap; overflow increases vertical spacing instead of clipping labels.
     const horizontalGap = radii.length > 1 ? Math.max(preferredGap, (width - 2 * horizontalMargin - 2 * radiusTotal) / (radii.length - 1)) : 0, verticalGap = 18 + horizontalOverflow * 0.15;
 
     let x = horizontalMargin;
@@ -145,7 +149,8 @@ export function createLegendRenderer({ element, collapseControl, getZoomScale, g
         const dissimilarity = edgeDisplay === "similarity" ? position : 1 - position;
         d3.select(edgeLegendDrawing).append("line").attr("x1", i * 32).attr("x2", i * 32 + 28).attr("y1", 43).attr("y2", 43).attr("stroke", edgeColor(position)).attr("stroke-width", 1 + dissimilarity * 3);
       });
-      const lowValue = edgeDisplay === "similarity" ? 1 - maximumEdge : minimumEdge;
+       // Legend endpoints are converted to the selected display scale, unlike stored edge weights.
+       const lowValue = edgeDisplay === "similarity" ? 1 - maximumEdge : minimumEdge;
       const highValue = edgeDisplay === "similarity" ? 1 - minimumEdge : maximumEdge;
       d3.select(edgeLegendDrawing).append("text").attr("x", 0).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(lowValue));
       d3.select(edgeLegendDrawing).append("text").attr("x", 132).attr("y", 70).attr("font-size", 10).attr("font-family", "sans-serif").attr("fill", "#6b8085").text(formatMeasureValue(highValue));

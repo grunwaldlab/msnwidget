@@ -2,6 +2,7 @@ import Graph from "graphology";
 import { clusterByDistanceCutoff } from "./distance.js";
 import { collapseToClusterGraph, expandToSampleGraph, graphologyToD3 } from "./graph-transform.js";
 
+/** Derive the mixed rendered graph after hiding, clustering, and per-cluster expansion. */
 export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpanded, overrides }) {
   const expanded = expandToSampleGraph(graph);
   hidden.forEach((id) => {
@@ -55,6 +56,7 @@ export function deriveDisplayGraph({ graph, hidden, distanceCutoff, globalExpand
       return;
     }
     const edgeKey = `display:${JSON.stringify([displaySource, displayTarget].sort())}`;
+    // Display endpoints can merge several source edges, so retain the lightest edge and its provenance.
     if (!mixed.hasEdge(edgeKey)) {
       mixed.addUndirectedEdgeWithKey(edgeKey, displaySource, displayTarget, { ...attrs, via: [source, target] });
     } else if (attrs.weight < mixed.getEdgeAttribute(edgeKey, "weight")) {

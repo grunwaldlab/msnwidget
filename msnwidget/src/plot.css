@@ -49,12 +49,12 @@
 }
 
 .msnw-floating.is-collapsed {
-  transform: translateX(calc(-100% + 34px));
+  transform: translateX(calc(-100% + 15px));
 }
 
 .msnw-panel-collapse {
   position: absolute;
-  top: 8px;
+  top: 4px;
   right: 4px;
   z-index: 1;
   width: 24px;
@@ -62,7 +62,7 @@
   padding: 0;
   border: 0 !important;
   background: transparent;
-  color: var(--muted);
+  color: var(--accent);
   font-size: 22px;
   line-height: 20px;
   cursor: pointer;
@@ -71,6 +71,7 @@
 
 .msnw-panel-collapse:nth-child(1) {
   font-size: 14px;
+  color: var(--accent);
   padding-bottom: 4px;
 }
 
@@ -130,9 +131,11 @@
 }
 
 .msnw-floating-actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 0;
+  margin: 11px 0 0;
+  align-items: start;
 }
 
 .msnw-floating-actions .msnw-icon-button {
@@ -180,26 +183,35 @@
   padding: 4px 8px;
 }
 
-.msnw-floating-actions {
-  margin-left: 17px;
-  align-items: center;
-}
-
-.msnw-floating-actions .msnw-panel-button {
-  width: 70px !important;
-  height: 30px;
-  min-width: 32px;
-  min-height: 30px;
+.msnw-floating-actions .msnw-action .msnw-panel-button {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 4px;
-  padding: 5px;
+  padding: 0;
   border: 1px solid #c9d4d2;
-  border-radius: 4px;
+  border-radius: 50%;
   background: #fff;
 }
 
+.msnw-action {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.msnw-action-caption {
+  font-size: 10px;
+  line-height: 1.15;
+  color: var(--muted);
+  text-align: center;
+  max-width: 56px;
+}
 .msnw-empty { 
   position: absolute; 
   top: 52%; 

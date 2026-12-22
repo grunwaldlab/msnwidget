@@ -2,6 +2,7 @@ import { summarizeMetadata } from "./metadata-summary.js";
 
 /** Owns selection, popup, and pointer/keyboard interaction for a widget. */
 export function createInteractionController(context) {
+  // The controller depends on accessors rather than owning widget state, preserving the host context contract.
   const {
     d3, find, control, svg, lassoPath,
     getStats, getColorField, getRenderedNodes, getBoundaries,
@@ -11,11 +12,13 @@ export function createInteractionController(context) {
     snapshotRenderedNodes, render,
   } = context;
 
+  /** Hide the selection popup and restore selection-action visibility. */
   function closePopup() {
     find(".msnw-popup").hidden = true;
     updateHideButton();
   }
 
+  /** Render a node/cluster descriptor and its metadata summary into the popup. */
   function showPopup(node, cluster = false) {
     find(".msnw-selection-actions").hidden = true;
     const content = find(".msnw-popup-content");
@@ -63,6 +66,7 @@ export function createInteractionController(context) {
     find(".msnw-popup").hidden = false;
   }
 
+  /** Toggle all member sample IDs as one selection unit. */
   function select(node, ids) {
     closePopup();
     const selected = getSelected();
@@ -82,6 +86,7 @@ export function createInteractionController(context) {
     return node.members.every((id) => selected.has(id));
   }
 
+  /** Return only cluster IDs represented by more than one selected sample. */
   function selectedClusterIds() {
     const clusters = getClusters();
     const ids = new Set();
@@ -135,6 +140,7 @@ export function createInteractionController(context) {
     render();
   }
 
+  /** Install shift/control lasso selection in the SVG's zoom coordinate space. */
   function installLasso() {
     let lassoPoints = [];
     svg.call(d3.drag()

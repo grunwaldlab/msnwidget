@@ -1,7 +1,7 @@
 import { msnWidget } from './index.js';
 import './demo.css';
 
-// Deterministic, modest example with repeated genotypes and geographically mixed clusters.
+// Deterministic example with repeated genotypes and geographically mixed clusters.
 const reference = 'ACGT'.repeat(100);
 const populations = ['Coastal', 'Valley', 'Highland'];
 const samples = [], metadata = [];
@@ -19,6 +19,6 @@ for (let genotype = 0; genotype < 24; genotype++) {
 
 document.querySelector('#app').innerHTML = '<div id="widget"></div>';
 
-const widget = msnWidget('#widget', { name: 'Three populations / demonstration', samples, kind: 'alignment', metadata }, { edgeDisplay: 'similarity' });
+const widget = msnWidget('#widget', { name: 'Three populations / demonstration', samples, kind: 'alignment', metadata });
 // Handy for exploring the API from the browser console.
 window.networkWidget = widget;

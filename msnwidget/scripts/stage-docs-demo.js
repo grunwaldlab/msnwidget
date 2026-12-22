@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Resolve from the script location so staging is independent of the caller's CWD.
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceDir = resolve(packageDir, "dist-lib");
 const targetDir = resolve(packageDir, "docs/public/widget");

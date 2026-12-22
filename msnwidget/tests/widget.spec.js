@@ -48,17 +48,16 @@ test('empty widgets reveal controls as data and metadata become available', asyn
 });
 
 test('measure metadata and edge-label presentation are independent controls', async ({ page }) => {
-  const data = page.locator('[data-panel="data"]');
-  const network = page.locator('[data-panel="network"]');
-  await expect(data.locator('[data-control="measure-title"]')).toHaveValue('Similarity');
-  await expect(data.locator('[data-control="measure-title"] option')).toContainText(['Custom']);
-  await expect(data.locator('[data-control="measure-title-custom"]').locator('..')).toBeHidden();
+  const labels = page.locator('[data-panel="labels"]');
+  await expect(labels.locator('[data-control="measure-title"]')).toHaveValue('Base difference');
+  await expect(labels.locator('[data-control="measure-title"] option')).toContainText(['Custom']);
+  await expect(labels.locator('[data-control="measure-title-custom"]').locator('..')).toBeHidden();
 
-  await page.locator('[data-tab="network"]').click();
-  const edgeDisplay = network.locator('[data-control="edge-display"]');
-  await expect(edgeDisplay).toHaveValue('similarity');
-  await expect(edgeDisplay.locator('option')).toHaveText(['Similarity', 'Dissimilarity', 'Mutation']);
-  await expect(page.locator('.msnw-legends svg[aria-label="Edge similarity: Similarity (proportion)"]')).toHaveCount(1);
+  await page.locator('[data-tab="labels"]').click();
+  const edgeDisplay = labels.locator('[data-control="edge-display"]');
+  await expect(edgeDisplay).toHaveValue('difference-sites');
+  await expect(edgeDisplay.locator('option')).toHaveText(['Similarity', 'Dissimilarity', 'Difference sites', 'Mutation']);
+  await expect(page.locator('.msnw-legends svg[aria-label="Edge dissimilarity: Base difference (bases)"]')).toHaveCount(1);
 
   await edgeDisplay.selectOption('dissimilarity', { force: true });
   await expect(page.locator('.msnw-legends svg[aria-label="Edge dissimilarity: Proportion distance (proportion)"]')).toHaveCount(1);
@@ -66,11 +65,10 @@ test('measure metadata and edge-label presentation are independent controls', as
   await expect(page.locator('.msnw-legends svg[aria-label="Mutation differences shown as hash marks"]')).toHaveCount(1);
   await expect(page.locator('.msnw-edge-hashes line').first()).toBeVisible();
 
-  await page.locator('[data-tab="data"]').click();
-  await data.locator('[data-control="measure-title"]').selectOption('Custom');
-  await expect(data.locator('[data-control="measure-title-custom"]').locator('..')).toBeVisible();
-  await data.locator('[data-control="measure-title-custom"]').fill('Pairwise difference');
-  await data.locator('[data-control="measure-title-custom"]').dispatchEvent('change');
+  await labels.locator('[data-control="measure-title"]').selectOption('Custom');
+  await expect(labels.locator('[data-control="measure-title-custom"]').locator('..')).toBeVisible();
+  await labels.locator('[data-control="measure-title-custom"]').fill('Pairwise difference');
+  await labels.locator('[data-control="measure-title-custom"]').dispatchEvent('change');
   await expect(page.locator('.msnw-legends svg[aria-label="Mutation differences shown as hash marks"]')).toHaveCount(1);
   await expect(edgeDisplay).toHaveValue('mutation');
 });
@@ -623,7 +621,7 @@ test('refresh layout safely handles a single-node network', async ({ page }) => 
 });
 
 test('edge legend presents selected difference-proportion values and normalized branch styling', async ({ page }) => {
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   await page.locator('[data-control="edge-display"]').selectOption('dissimilarity');
   const legend = page.locator('.msnw-legends svg[aria-label="Edge dissimilarity: Proportion distance (proportion)"]');
   await expect(legend).toHaveCount(1);
@@ -644,7 +642,7 @@ test('edge legend presents selected difference-proportion values and normalized 
 });
 
 test('edge labels display selected difference proportions at line midpoints', async ({ page }) => {
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   await page.locator('[data-control="edge-display"]').selectOption('dissimilarity');
   const edges = await page.evaluate(() => {
     const graph = window.networkWidget.getGraph();
@@ -672,11 +670,16 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
     await window.sequenceMeasureWidget.ready;
   });
   const widget = page.locator('#sequence-measure-widget');
-  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('dissimilarity');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('difference-sites');
+  await widget.locator('[data-tab="labels"]').click();
   await expect(widget.locator('[data-control="measure-title"]')).toBeVisible();
   await expect(widget.locator('fieldset')).toHaveCount(0);
   await expect(widget.getByText(/Count compares differing called bases/)).toHaveCount(0);
-  await widget.locator('[data-tab="network"]').click();
+  await widget.locator('[data-control="edge-display"]').selectOption('dissimilarity');
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('proportion');
+  await expect(widget.locator('[data-control="distance-cutoff"]')).toHaveAttribute('min', '0');
+  await expect(widget.locator('[data-control="distance-cutoff"]')).toHaveAttribute('max', '1');
+  await expect(widget.locator('[data-control="distance-cutoff"]')).toHaveAttribute('step', '0.001');
   const proportionEdges = await page.evaluate(() => {
     const graph = window.sequenceMeasureWidget.getGraph();
     return graph.edges().map(edge => {
@@ -686,6 +689,7 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
   });
   await widget.locator('[data-control="edge-display"]').selectOption('mutation');
   await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
+  await expect(widget.locator('[data-control="distance-cutoff"]')).toHaveAttribute('step', '1');
   const countState = await page.evaluate(() => {
     const widget = window.sequenceMeasureWidget;
     const graph = widget.getGraph();
@@ -708,10 +712,12 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
   const vcf = '##fileformat=VCFv4.2\n##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ta\tb\tc\n1\t1\t.\tA\tT\t.\tPASS\t.\tGT\t0/0\t1/1\t0/0\n1\t2\t.\tC\tG\t.\tPASS\t.\tGT\t0/1\t0/1\t./.\n1\t3\t.\tG\tA\t.\tPASS\t.\tGT\t0/0\t0/0\t1/1';
   await page.evaluate(async (text) => window.sequenceMeasureWidget.load({ vcf: text }), vcf);
   await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.kind)).toBe('variants');
-  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('similarity');
-  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('proportion');
-  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Custom');
-  await expect(widget.locator('[data-control="measure-title-custom"]')).toHaveValue('Genotype difference');
+  await expect(widget.locator('[data-control="edge-display"] option')).toHaveText(['Similarity', 'Dissimilarity', 'Difference sites', 'Mutation']);
+  await widget.locator('[data-control="edge-display"]').selectOption('difference-sites');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('difference-sites');
+  await expect.poll(() => page.evaluate(() => window.sequenceMeasureWidget.getState().stats.measure.mode)).toBe('count');
+  await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Genotype difference');
+  await expect(widget.locator('[data-control="measure-title-custom"]')).toHaveValue('');
   const vcfState = await page.evaluate(() => {
     const widget = window.sequenceMeasureWidget;
     const graph = widget.getGraph();
@@ -720,8 +726,8 @@ test('FASTA and VCF share true count and proportion measure controls', async ({ 
       measure: widget.getState().stats.measure,
     };
   });
-  expect(vcfState.weights.some((value) => !Number.isInteger(value))).toBe(true);
-  expect(vcfState.measure.unit).toBe('proportion');
+  expect(vcfState.weights.every(Number.isInteger)).toBe(true);
+  expect(vcfState.measure.unit).toBe('genotype calls');
 });
 
 test('count-mode branch lengths stay bounded and decimal labels use three significant digits', async ({ page }) => {
@@ -737,7 +743,7 @@ test('count-mode branch lengths stay bounded and decimal labels use three signif
     window.branchScaleWidget.setDistanceCutoff(0.123456);
   });
   const widget = page.locator('#branch-scale-widget');
-  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('mutation');
+  await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('difference-sites');
   await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0.123 bases');
   const line = widget.locator('.msnw-canvas line:has(> title)').first();
   await expect(line).toBeVisible();
@@ -751,7 +757,7 @@ test('count-mode branch lengths stay bounded and decimal labels use three signif
 });
 
 test('automatic mutation differences render as edge hash marks', async ({ page }) => {
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   await page.locator('[data-control="edge-display"]').selectOption('mutation');
   const edgeData = await page.locator('.msnw-canvas line').evaluateAll(lines => lines.filter(line => line.querySelector('title')).map(line => ({
     title: line.querySelector('title').textContent,
@@ -765,7 +771,7 @@ test('automatic mutation differences render as edge hash marks', async ({ page }
 test('samples-per-node legend scales with zoom and remains vertically stacked', async ({ page }) => {
   const sizeLegend = page.locator('.msnw-legends svg[aria-label="Node size: 1, 5, and 20 samples"]');
   await expect(sizeLegend).toHaveCount(1);
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   await page.locator('[data-control="edge-display"]').selectOption('dissimilarity');
   await page.locator('[data-tab="controls"]').click();
   await page.locator('[data-control="auto"]').uncheck();
@@ -964,7 +970,7 @@ test('similarity matrix uploads infer their type from the diagonal', async ({ pa
     buffer: Buffer.from(JSON.stringify({ ids: ['x', 'y'], matrix: [[1, 0.8], [0.8, 1]] })),
   });
   await expect.poll(async () => (await readStats(page)).samples).toBe(2);
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   const weight = await page.evaluate(() => window.networkWidget.getGraph().getEdgeAttribute(window.networkWidget.getGraph().edges()[0], 'weight'));
   expect(weight).toBeCloseTo(0.2);
   await expect(page.locator('[data-control="edge-display"]')).toHaveValue('similarity');
@@ -1018,7 +1024,7 @@ test('matrix values stay in their units and edge-measure edits remain dataset-sc
   await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Custom');
   await expect(widget.locator('[data-control="measure-title-custom"]')).toHaveValue('SNP differences');
   await expect(widget.locator('[data-control="measure-unit"]')).toHaveValue('SNPs');
-  await widget.locator('[data-tab="network"]').click();
+  await widget.locator('[data-tab="labels"]').click();
   await expect(widget.locator('[data-control="edge-display"]')).toBeVisible();
   const initial = await page.evaluate(() => {
     const graph = window.matrixMeasureWidget.getGraph();
@@ -1031,7 +1037,6 @@ test('matrix values stay in their units and edge-measure edits remain dataset-sc
   await expect(widget.locator('.msnw-legends svg[aria-label="Edge dissimilarity: SNP differences (SNPs)"] text').first()).toContainText('(SNPs)');
   await expect(widget.locator('.msnw-legends svg[aria-label="Edge dissimilarity: SNP differences (SNPs)"] text').last()).toHaveText('6');
   await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0 SNPs');
-  await widget.locator('[data-tab="data"]').click();
 
   await widget.locator('[data-control="distance-cutoff"]').evaluate((input) => {
     input.value = '5';
@@ -1044,15 +1049,18 @@ test('matrix values stay in their units and edge-measure edits remain dataset-sc
   await expect(widget.locator('.msnw-legends svg[aria-label="Edge dissimilarity: Genetic distance (SNPs)"]')).toHaveCount(1);
   expect(await page.evaluate(() => window.matrixMeasureWidget.getGraph().edges().map((key) => window.matrixMeasureWidget.getGraph().getEdgeAttribute(key, 'weight')).sort((a, b) => a - b))).toEqual([4, 6]);
 
+  await widget.locator('[data-tab="data"]').click();
   await widget.locator('[data-control="dataset"]').selectOption('1');
   await expect(widget.locator('[data-control="edge-display"]')).toHaveValue('dissimilarity');
   await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Custom');
   await expect(widget.locator('[data-control="measure-title-custom"]')).toHaveValue('Identity');
   await expect(widget.locator('[data-control="measure-unit"]')).toHaveValue('score');
   await expect(widget.locator('[data-value="distance-cutoff"]')).toHaveText('0 score');
+  await widget.locator('[data-tab="labels"]').click();
   await widget.locator('[data-control="measure-title-custom"]').fill('Pairwise identity');
   await widget.locator('[data-control="measure-title-custom"]').dispatchEvent('change');
 
+  await widget.locator('[data-tab="data"]').click();
   await widget.locator('[data-control="dataset"]').selectOption('0');
   await expect(widget.locator('[data-control="measure-title"]')).toHaveValue('Custom');
   await expect(widget.locator('[data-control="measure-title-custom"]')).toHaveValue('Genetic distance');
@@ -1217,7 +1225,7 @@ test('metadata ID-column dropdown chooses among configured candidates', async ({
   await expect(idColumn.locator('option')).toHaveCount(2);
   await expect(idColumn).toHaveValue('sample_id');
   expect(await page.evaluate(() => window.idColumnWidget.getGraph().getNodeAttribute('a', 'records')[0].population)).toBe('North');
-  await widget.locator('[data-tab="network"]').click();
+  await widget.locator('[data-tab="labels"]').click();
   const colorOptions = await widget.locator('[data-control="color"] option').allTextContents();
   expect(colorOptions).toContain('population');
   expect(colorOptions).not.toContain('color_by');
@@ -1298,7 +1306,7 @@ test('self-contained synchronous bundle runs from a file URL', async ({ page }) 
   expect(state.stats.kind).toBe('alignment');
   await expect(page.locator('.msnw')).toBeVisible();
   await page.evaluate(() => window.offlineWidget.load({ fasta: '>a\nAAAAAAAA\n>b\nAAAAAAAT\n>c\nAAAATAAT' }));
-  await page.locator('[data-tab="network"]').click();
+  await page.locator('[data-tab="labels"]').click();
   await page.locator('[data-control="edge-display"]').selectOption('mutation');
   await expect.poll(() => page.evaluate(() => window.offlineWidget.getState().stats.measure.mode)).toBe('count');
   state = await page.evaluate(() => {
